@@ -53,6 +53,8 @@ struct Config: Codable {
     var sendScreenshot = true
     var sendFieldText = true
     var playSounds = true
+    /// Light falls onto the text after a paste.
+    var pasteAnimation = true
     /// Show Cachai in the Dock: click to start, click again to paste; right-click for a language.
     var showInDock = true
     var englishShortcut = Shortcut.english
@@ -100,6 +102,7 @@ struct Config: Codable {
         sendScreenshot = try c.decodeIfPresent(Bool.self, forKey: .sendScreenshot) ?? d.sendScreenshot
         sendFieldText = try c.decodeIfPresent(Bool.self, forKey: .sendFieldText) ?? d.sendFieldText
         playSounds = try c.decodeIfPresent(Bool.self, forKey: .playSounds) ?? d.playSounds
+        pasteAnimation = try c.decodeIfPresent(Bool.self, forKey: .pasteAnimation) ?? d.pasteAnimation
         showInDock = try c.decodeIfPresent(Bool.self, forKey: .showInDock) ?? d.showInDock
         englishShortcut = try c.decodeIfPresent(Shortcut.self, forKey: .englishShortcut) ?? d.englishShortcut
         learnFromEdits = try c.decodeIfPresent(Bool.self, forKey: .learnFromEdits) ?? d.learnFromEdits

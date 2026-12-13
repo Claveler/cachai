@@ -405,6 +405,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 overlay.releaseFocus()   // keyboard back to the user's app before pasting
                 if !text.isEmpty {
                     Paster.paste(text, into: ctxAtStart.app)
+                    if let pid = ctxAtStart.app?.processIdentifier {
+                        PasteEffect.play(pid: pid, length: text.utf16.count)
+                    }
                     EditWatcher.shared.watch(app: ctxAtStart.app, before: ctxAtStart.fieldTextFull ?? "",
                                              raw: heard, pasted: text)
                     self.lastResult = text

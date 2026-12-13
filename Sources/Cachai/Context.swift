@@ -48,7 +48,7 @@ struct TargetContext {
         return value as? T
     }
 
-    /// Screenshot of the target app's frontmost window, long edge capped at 1568 px, as JPEG.
+    /// Screenshot of the target app's frontmost window, long edge capped at 1024 px, as JPEG.
     static func screenshot(of app: NSRunningApplication?) async -> Data? {
         guard let pid = app?.processIdentifier else { return nil }
         // CGWindowList is ordered front to back, so the first normal window of the app is the one in use.
@@ -66,7 +66,7 @@ struct TargetContext {
             let scale = CGFloat(filter.pointPixelScale)
             var w = window.frame.width * scale, h = window.frame.height * scale
             let longEdge = max(w, h)
-            if longEdge > 1568 { w *= 1568 / longEdge; h *= 1568 / longEdge }
+            if longEdge > 1024 { w *= 1024 / longEdge; h *= 1024 / longEdge }   // 1568 px took 2.6 s to clean up, 1024 px 0.7 s
             cfg.width = Int(w)
             cfg.height = Int(h)
             cfg.showsCursor = false

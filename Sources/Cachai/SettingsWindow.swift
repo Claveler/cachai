@@ -191,6 +191,7 @@ struct GeneralTab: View {
                 Toggle("Show in Dock", isOn: $model.config.showInDock)
                 Toggle("Open at login", isOn: Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
                 Toggle("Play sounds", isOn: $model.config.playSounds)
+                Toggle("Animate the text as it lands", isOn: $model.config.pasteAnimation)
             }
             Section("History") {
                 LabeledContent("What Whisper heard and what was pasted") {
