@@ -507,49 +507,42 @@ struct GlossaryTab: View {
     @ObservedObject var model: SettingsModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("One term per line, starting with \"- \". After a colon: a note for the cleanup, or \"heard as\" for words Whisper keeps getting wrong (\"- Claude: heard as cloth\"). Saved as you type.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            TextEditor(text: $model.glossary)
-                .font(.system(size: 13, design: .monospaced))
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
-                .frame(height: 250)
-            HStack {
-                Text("Learned from your edits").font(.headline)
-                Spacer()
-                Toggle("Learn from my edits", isOn: $model.config.learnFromEdits).toggleStyle(.switch).controlSize(.small)
-            }
-            .padding(.top, 6)
-            if model.learned.isEmpty {
-                Text("Nothing yet. Fix a word after a paste and it shows up here; the same fix twice becomes a rule.")
+        Form {
+            Section {
+                TextEditor(text: $model.glossary)
+                    .font(.system(size: 13, design: .monospaced))
+                    .frame(height: 280)   // scrolls inside, so the learned list stays in view
+            } header: {
+                Text("Your terms")
+            } footer: {
+                Text("One term per line, starting with \"- \". After a colon: a note for the cleanup, or \"heard as\" for words Whisper keeps getting wrong (\"- Claude: heard as cloth\"). Saved as you type.")
                     .font(.callout).foregroundStyle(.secondary)
-            } else {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(model.learned.sorted { $0.count > $1.count }) { fix in
-                            HStack {
-                                Text("\(fix.wrong)  →  \(fix.right)").font(.system(size: 13))
-                                Spacer()
-                                Text(fix.isRule ? (fix.replaceDirectly ? "Always fixed" : "Hint for cleanup") : "Seen once")
-                                    .font(.callout).foregroundStyle(fix.isRule ? .primary : .secondary)
-                                Text("×\(fix.count)").font(.callout).foregroundStyle(.secondary).frame(width: 34, alignment: .trailing)
-                                Button { model.removeLearned(fix) } label: { Image(systemName: "minus.circle") }
-                                    .buttonStyle(.borderless)
-                                    .help("Forget this fix")
-                            }
-                            .padding(.vertical, 5)
-                            Divider()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section {
+                Toggle("Learn from my edits", isOn: $model.config.learnFromEdits)
+                if model.learned.isEmpty {
+                    Text("Nothing yet. Fix a word after a paste and it shows up here; the same fix twice becomes a rule.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ForEach(model.learned.sorted { $0.count > $1.count }) { fix in
+                        HStack {
+                            Text("\(fix.wrong)  →  \(fix.right)")
+                            Spacer()
+                            Text(fix.isRule ? (fix.replaceDirectly ? "Always fixed" : "Hint for cleanup") : "Seen once")
+                                .foregroundStyle(fix.isRule ? .primary : .secondary)
+                            Text("×\(fix.count)").foregroundStyle(.secondary).frame(width: 34, alignment: .trailing)
+                            Button { model.removeLearned(fix) } label: { Image(systemName: "minus.circle") }
+                                .buttonStyle(.borderless)
+                                .help("Forget this fix")
                         }
                     }
                 }
-                .frame(maxHeight: 120)
+            } header: {
+                Text("Learned from your edits")
             }
         }
-        .padding(20)
+        .formStyle(.grouped)
         .onAppear { model.learned = Learning.loadFixes() }
     }
 }
