@@ -12,9 +12,20 @@ struct AboutView: View {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
                 .frame(width: 104, height: 104)
-            Text("Cachai")
-                .font(.system(size: 20, weight: .bold))
-                .padding(.top, 10)
+            if let wordmark = AboutWindow.wordmark {
+                // Chrome badge wordmark (Blender render, Prompt typeface, red enamel "ai").
+                Image(nsImage: wordmark)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 176)
+                    .accessibilityLabel("Cachai")
+                    .padding(.top, 14)
+            } else {
+                Text("Cachai")
+                    .font(.system(size: 20, weight: .bold))
+                    .padding(.top, 10)
+            }
             Text("Version \(version) (\(build))")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
@@ -42,6 +53,8 @@ struct AboutView: View {
 
 enum AboutWindow {
     private static var window: NSWindow?
+
+    static let wordmark: NSImage? = Bundle.main.url(forResource: "wordmark", withExtension: "png").flatMap(NSImage.init(contentsOf:))
 
     /// The Clavel wordmark (without INDUSTRIAL), shipped as an SVG in the app bundle.
     static let clavelLogo: NSImage? = {
