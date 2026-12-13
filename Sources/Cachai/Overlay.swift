@@ -31,6 +31,14 @@ struct OverlayView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
+            // The Cachai mark, quiet: same grey as secondary text, text-sized.
+            Image(nsImage: Glyph.menuBar())
+                .renderingMode(.template)
+                .resizable()
+                .frame(width: 18, height: 18)
+                .foregroundStyle(.secondary)
+                .padding(.leading, 4)
+                .accessibilityLabel("Cachai")
             languagePicker
             if model.promptMode {
                 Text("Prompt")
