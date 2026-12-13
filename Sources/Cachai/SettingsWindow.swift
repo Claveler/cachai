@@ -83,7 +83,7 @@ extension Config: Equatable {
     }
 }
 
-enum SettingsTab: String { case general, cleanup, glossary, permissions }
+enum SettingsTab: String { case general, shortcuts, microphone, cleanup, prompt, glossary, permissions }
 
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
@@ -91,11 +91,14 @@ struct SettingsView: View {
     var body: some View {
         TabView(selection: $model.tab) {
             GeneralTab(model: model).tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
+            ShortcutsTab(model: model).tabItem { Label("Shortcuts", systemImage: "keyboard") }.tag(SettingsTab.shortcuts)
+            MicrophoneTab(model: model).tabItem { Label("Microphone", systemImage: "mic") }.tag(SettingsTab.microphone)
             CleanupTab(model: model).tabItem { Label("Cleanup", systemImage: "wand.and.stars") }.tag(SettingsTab.cleanup)
+            PromptTab(model: model).tabItem { Label("Prompt mode", systemImage: "text.badge.checkmark") }.tag(SettingsTab.prompt)
             GlossaryTab(model: model).tabItem { Label("Glossary", systemImage: "character.book.closed") }.tag(SettingsTab.glossary)
             PermissionsTab(model: model).tabItem { Label("Permissions", systemImage: "lock.shield") }.tag(SettingsTab.permissions)
         }
-        .frame(width: 560)
+        .frame(width: 620)
         .padding(.vertical, 8)
     }
 }
@@ -107,7 +110,43 @@ struct GeneralTab: View {
 
     var body: some View {
         Form {
-            Section("Shortcuts") {
+            Section {
+                Toggle("Show in Dock", isOn: $model.config.showInDock)
+                Toggle("Open at login", isOn: Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
+                Toggle("Play sounds", isOn: $model.config.playSounds)
+            }
+            Section("History") {
+                LabeledContent("What Whisper heard and what was pasted") {
+                    HStack {
+                        Button("Open") { NSWorkspace.shared.open(Store.logURL) }
+                        Button("Clear…") { clearHistory() }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func clearHistory() {
+        let alert = NSAlert()
+        alert.messageText = "Clear the dictation history?"
+        alert.informativeText = "This deletes the log of everything you've dictated. It can't be undone."
+        alert.addButton(withTitle: "Clear")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            try? "".write(to: Store.logURL, atomically: true, encoding: .utf8)
+        }
+    }
+}
+
+// MARK: Shortcuts
+
+struct ShortcutsTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section {
                 Toggle("One key for the last language used", isOn: $model.config.useGlobeKey)
                 Picker("Key", selection: $model.config.triggerKey) {
                     Text("Right ⌥ Option").tag("rightOption")
@@ -125,18 +164,38 @@ struct GeneralTab: View {
                     }
                 }
                 .disabled(!model.config.useGlobeKey)
-                Text("Shorter starts sooner; longer keeps quick ⌥ combos (ñ, é) from ever starting a dictation. A tap always works.")
-                    .font(.callout).foregroundStyle(.secondary)
+            } header: {
+                Text("Quick key")
+            } footer: {
                 Text(model.config.triggerKey == "globe"
-                     ? "Set System Settings › Keyboard › \"Press 🌐 key to\" to Do Nothing."
-                     : "Using the key with another one (⌥N for ñ, ⌘C) types as usual; Cachai stays out of the way.")
+                     ? "Shorter starts sooner. Set System Settings › Keyboard › \"Press 🌐 key to\" to Do Nothing."
+                     : "Shorter starts sooner; longer keeps ⌥ combos (ñ, é) safe. Combos always type as usual.")
                     .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section {
                 LabeledContent("English") { ShortcutField(model: model, language: .english) }
                 LabeledContent("Spanish") { ShortcutField(model: model, language: .spanish) }
-                Text("Every shortcut works the same way: hold to talk and release to paste, or tap to start and tap again. While it listens, Enter pastes and Esc cancels.")
+            } header: {
+                Text("Languages")
+            } footer: {
+                Text("Hold to talk, or tap to start and tap again. Enter pastes, Esc cancels.")
                     .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Section("Microphone") {
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: Microphone
+
+struct MicrophoneTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section {
                 Picker("Microphone", selection: $model.config.inputDeviceUID) {
                     Text("System default").tag("")
                     ForEach(model.microphones) { Text($0.name).tag($0.uid) }
@@ -152,21 +211,10 @@ struct GeneralTab: View {
                     }
                 }
                 .disabled(!model.config.reduceNoise)
-                Text("In a busy office: pick Voice Isolation to favour the voice closest to the mic, and use a mic near your mouth (AirPods, a headset). If a chosen mic isn't connected, Cachai uses the system default.")
+            } footer: {
+                Text("Busy office: choose Voice Isolation and a mic near your mouth.")
                     .font(.callout).foregroundStyle(.secondary)
-            }
-            Section("App") {
-                Toggle("Show in Dock", isOn: $model.config.showInDock)
-                Toggle("Open at login", isOn: Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
-                Toggle("Play sounds", isOn: $model.config.playSounds)
-            }
-            Section("History") {
-                LabeledContent("What Whisper heard and what was pasted") {
-                    HStack {
-                        Button("Open") { NSWorkspace.shared.open(Store.logURL) }
-                        Button("Clear…") { clearHistory() }
-                    }
-                }
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .formStyle(.grouped)
@@ -177,17 +225,6 @@ struct GeneralTab: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.microphones = AudioDevices.inputs()
             model.micMode = AudioDevices.micModeName
-        }
-    }
-
-    private func clearHistory() {
-        let alert = NSAlert()
-        alert.messageText = "Clear the dictation history?"
-        alert.informativeText = "This deletes the log of everything you've dictated. It can't be undone."
-        alert.addButton(withTitle: "Clear")
-        alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn {
-            try? "".write(to: Store.logURL, atomically: true, encoding: .utf8)
         }
     }
 }
@@ -324,7 +361,18 @@ struct CleanupTab: View {
                 Toggle("The text already in the box", isOn: $model.config.sendFieldText)
             }
             .disabled(!model.config.cleanupEnabled)
-            Section("Prompt mode") {
+        }
+        .formStyle(.grouped)
+        .onAppear { model.loadOllamaModels() }
+    }
+}
+
+struct PromptTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section {
                 Picker("When dictating to an AI agent", selection: $model.config.promptMode) {
                     Text("In these apps").tag("auto")
                     Text("Always").tag("always")
@@ -333,8 +381,14 @@ struct CleanupTab: View {
                 Text("A task (\"fix the login bug\") gets a \"Done means:\" list of 2 to 3 checkable criteria, so the agent knows when it's finished. Questions, answers and approvals stay as they are.")
                     .font(.callout).foregroundStyle(.secondary)
                 if model.config.promptMode == "auto" {
-                    ForEach(model.config.promptApps, id: \.self) { id in
+                    // Apps not installed stay in the list (they work once installed) but aren't shown.
+                    ForEach(model.config.promptApps.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil },
+                            id: \.self) { id in
                         HStack {
+                            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                                    .resizable().frame(width: 18, height: 18)
+                            }
                             Text(Self.appName(id))
                             Spacer()
                             Button { model.config.promptApps.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }
@@ -344,19 +398,13 @@ struct CleanupTab: View {
                     Button("Add app…") { addPromptApp() }
                 }
             }
-            .disabled(!model.config.cleanupEnabled)
-            Section("Learning") {
-                Toggle("Learn from my edits", isOn: $model.config.learnFromEdits)
-                Text("After a paste, Cachai watches that box for up to 90 seconds. Small fixes you make (a word or two) teach it for next time. Stays on this Mac. See what it learned in Glossary.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
+                    }
         .formStyle(.grouped)
-        .onAppear { model.loadOllamaModels() }
+        .disabled(!model.config.cleanupEnabled)
     }
 }
 
-extension CleanupTab {
+extension PromptTab {
     static func appName(_ bundleID: String) -> String {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID + " (not installed)" }
         return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
@@ -390,7 +438,12 @@ struct GlossaryTab: View {
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
                 .frame(height: 250)
-            Text("Learned from your edits").font(.headline).padding(.top, 6)
+            HStack {
+                Text("Learned from your edits").font(.headline)
+                Spacer()
+                Toggle("Learn from my edits", isOn: $model.config.learnFromEdits).toggleStyle(.switch).controlSize(.small)
+            }
+            .padding(.top, 6)
             if model.learned.isEmpty {
                 Text("Nothing yet. Fix a word after a paste and it shows up here; the same fix twice becomes a rule.")
                     .font(.callout).foregroundStyle(.secondary)
