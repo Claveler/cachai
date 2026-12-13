@@ -10,6 +10,8 @@ final class GlobeKey {
     /// Which key triggers: kVK_RightOption, kVK_Function or kVK_RightCommand.
     var keyCode = kVK_RightOption
     var onCombo: () -> Void = {}      // another key pressed while held after recording started
+    var onKeyDown: () -> Void = {}    // the key went down alone: a chance to start the microphone early
+    var onAbort: () -> Void = {}      // it turned out to be a combo (⌥N) before anything started
     var onHoldStart: () -> Void = {}   // Fn held: start recording (hold mode)
     var onRelease: () -> Void = {}     // Fn released after onHoldStart
     var onTap: () -> Void = {}         // Fn tapped alone
@@ -43,6 +45,7 @@ final class GlobeKey {
         if fnDown && downAt == nil {
             downAt = Date()
             otherKeyPressed = false
+            onKeyDown()
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.downAt != nil, !self.otherKeyPressed else { return }
                 self.holding = true
@@ -58,6 +61,8 @@ final class GlobeKey {
                 onRelease()
             } else if !otherKeyPressed {
                 onTap()
+            } else {
+                onAbort()
             }
         }
     }

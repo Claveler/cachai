@@ -56,7 +56,15 @@ final class Recorder {
         try ensureEngine(config: config)
     }
 
-    /// Stops the engine; the orange mic dot goes away.
+    /// Stops the microphone (the orange dot goes away) but keeps the engine built, so the next
+    /// start is quicker. Does nothing while recording.
+    func release() {
+        guard !isRecording else { return }
+        lock.lock(); preroll = []; lock.unlock()
+        engine?.stop()
+    }
+
+    /// Stops and discards the engine; the orange mic dot goes away.
     func shutdown() {
         lock.lock(); capturing = false; file = nil; preroll = []; lock.unlock()
         if let engine {
@@ -97,7 +105,7 @@ final class Recorder {
         lock.unlock()
         guard let url, let started = startedAt else { return nil }
         startedAt = nil
-        if !Store.loadConfig().keepMicReady { shutdown() }
+        if !Store.loadConfig().keepMicReady { release() }
         return (url, Date().timeIntervalSince(started))
     }
 
@@ -110,7 +118,11 @@ final class Recorder {
 
     private func ensureEngine(config: Config) throws {
         let key = "\(config.inputDeviceUID)|\(config.reduceNoise)"
-        if let engine, engine.isRunning, engineKey == key { return }
+        if let engine, engineKey == key {
+            if engine.isRunning { return }
+            engine.prepare()
+            if (try? engine.start()) != nil { return }   // restart the stopped engine (quick path)
+        }
         shutdown()
         do {
             try build(config: config)

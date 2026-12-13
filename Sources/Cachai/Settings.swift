@@ -72,11 +72,11 @@ struct Config: Codable {
     var lastLanguage = "en"
     /// Apple's voice processing (as in FaceTime): echo cancellation and background-noise suppression;
     /// also makes macOS offer Mic Mode (Voice Isolation) for Cachai.
-    var reduceNoise = true
+    var reduceNoise = false
     /// A specific microphone's CoreAudio UID; empty = the system default.
     var inputDeviceUID = ""
     /// Keep the audio engine running so dictation starts instantly (macOS shows the orange mic dot).
-    var keepMicReady = true
+    var keepMicReady = false
     var spanishShortcut = Shortcut.spanish
     /// How dark the floating bar is: 0 = fully see-through, 1 = solid.
     var overlayTint = 0.68

@@ -71,6 +71,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         globe.enabled = config.useGlobeKey
         globe.keyCode = config.triggerKeyCode
         globe.holdDelay = Double(config.triggerDelayMs) / 1000
+        // Start the microphone as soon as the key goes down: by the time a tap ends or a hold counts,
+        // it is listening, and the sound since the press is kept (pre-roll).
+        globe.onKeyDown = { [weak self] in
+            guard let self, case .idle = self.state else { return }
+            try? self.recorder.warmUp(config: self.config)
+        }
+        globe.onAbort = { [weak self] in
+            guard let self, case .idle = self.state, !self.config.keepMicReady else { return }
+            self.recorder.release()
+        }
         globe.onCombo = { [weak self] in
             guard let self, case .recording(_, .hold) = self.state else { return }
             self.cancel()   // silently: no toast, the user was typing (⌥N for ñ)
