@@ -48,7 +48,8 @@ struct Config: Codable {
     /// "ollama" (free, runs on this Mac) or "claude" (needs a key in the Keychain).
     var cleanupProvider = "ollama"
     var ollamaURL = "http://localhost:11434"
-    var ollamaModel = "qwen3-vl:8b"
+    /// An "instruct" model: the "thinking" editions reason before every answer and are far too slow.
+    var ollamaModel = "qwen3-vl:4b-instruct"
     var sendScreenshot = true
     var sendFieldText = true
     var playSounds = true

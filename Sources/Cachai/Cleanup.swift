@@ -56,6 +56,8 @@ enum Cleanup {
         let data: Data, response: URLResponse
         do {
             (data, response) = try await URLSession.shared.data(for: request)
+        } catch let error as URLError where error.code == .timedOut {
+            throw Failure(message: "the local model took longer than 30 s")
         } catch {
             throw Failure(message: "Ollama not reachable at \(config.ollamaURL) (is it running?)")
         }
