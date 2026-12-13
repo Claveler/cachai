@@ -21,6 +21,11 @@ enum PasteEffect {
 
     // MARK: where the text landed
 
+    private static let terminals: Set<String> = [
+        "com.cmuxterm.app", "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
+        "dev.warp.Warp-Stable", "net.kovidgoyal.kitty", "io.alacritty",
+    ]
+
     /// The pasted text's rectangle in Cocoa screen coordinates (origin bottom-left), from Accessibility.
     private static func insertedTextRect(pid: pid_t, length: Int) -> NSRect? {
         guard AXIsProcessTrusted(), let field = EditWatcher.focusedField(pid: pid) else { return nil }
@@ -43,16 +48,23 @@ enum PasteEffect {
                 }
             }
         }
-        // Fallback: the text box itself, if it's a sensible size (not a whole document).
+        // Fallback: the text box itself, if it's a sensible size (not a whole document). Terminals
+        // report their whole pane and no caret position, but typing happens at the bottom of the pane:
+        // aim at a band there.
         if rect == nil {
+            let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
             var posValue: CFTypeRef?, sizeValue: CFTypeRef?
             var pos = CGPoint.zero, size = CGSize.zero
             if AXUIElementCopyAttributeValue(field, kAXPositionAttribute as CFString, &posValue) == .success,
                AXUIElementCopyAttributeValue(field, kAXSizeAttribute as CFString, &sizeValue) == .success,
                let p = posValue, let s = sizeValue,
                AXValueGetValue(p as! AXValue, .cgPoint, &pos), AXValueGetValue(s as! AXValue, .cgSize, &size),
-               size.width > 10, size.height > 8, size.height < 220 {
-                rect = CGRect(origin: pos, size: size)
+               size.width > 10, size.height > 8 {
+                if size.height < 220 {
+                    rect = CGRect(origin: pos, size: size)
+                } else if terminals.contains(bundleID) {
+                    rect = CGRect(x: pos.x + 12, y: pos.y + size.height - 130, width: size.width - 24, height: 110)
+                }
             }
         }
         guard var r = rect else { return nil }
