@@ -24,7 +24,8 @@ enum Cleanup {
             cleaned = try await cleanLocally(raw: raw, language: language, context: context,
                                              glossary: glossary, config: config)
         }
-        if Double(cleaned.count) > Double(raw.count) * 1.6 + 40 {
+        let allowance = context.promptMode ? 420.0 : 40.0   // prompt mode adds "Done means:" bullets
+        if Double(cleaned.count) > Double(raw.count) * 1.6 + allowance {
             throw Failure(message: "cleanup output was much longer than what you said")
         }
         return cleaned
@@ -47,7 +48,7 @@ enum Cleanup {
             "keep_alive": "2h",
             "options": ["temperature": 0.2, "num_ctx": 8192],
             "messages": [
-                ["role": "system", "content": systemPrompt + "\n\n<glossary>\n" + glossary.full + "\n</glossary>" + Learning.promptSection()],
+                ["role": "system", "content": systemPrompt + (context.promptMode ? promptModeSection : "") + "\n\n<glossary>\n" + glossary.full + "\n</glossary>" + Learning.promptSection()],
                 user,
             ],
         ]
@@ -102,7 +103,7 @@ enum Cleanup {
             "output_config": ["effort": "low"],
             "system": [[
                 "type": "text",
-                "text": systemPrompt + "\n\n<glossary>\n" + glossary.full + "\n</glossary>" + Learning.promptSection(),
+                "text": systemPrompt + (context.promptMode ? promptModeSection : "") + "\n\n<glossary>\n" + glossary.full + "\n</glossary>" + Learning.promptSection(),
                 "cache_control": ["type": "ephemeral"],
             ]],
             "messages": [["role": "user", "content": userContent(raw: raw, language: language, context: context)]],
@@ -162,6 +163,24 @@ enum Cleanup {
         return content
     }
 
+    /// Added when the user dictates into an AI agent (Claude Code, a terminal, a chat assistant).
+    /// Adapted from a colleague's OpenWhispr prompt and Anthropic's prompting guidance.
+    static let promptModeSection = """
+
+
+    PROMPT MODE: the user is dictating to an AI agent. After cleaning the text, decide its type:
+    - TASK: the user asks the agent to do work (add, fix, change, create, remove, refactor, update, \
+    review, investigate, migrate, write…). Polite requests count too ("can you review…?", \
+    "¿puedes arreglar…?").
+    - NOT A TASK: a question asking for an opinion or information, an opinion, a note, an answer to \
+    the agent's question, an approval ("yes, go ahead"), the user's own plans.
+    If NOT A TASK, output only the clean text. If TASK, output the clean instruction in full sentences \
+    (nothing invented), then a blank line, then the line "Done means:" followed by 2 to 3 bullets with \
+    short, verifiable criteria specific to this task: what must be true when it is finished and how \
+    to check it. Say "tests pass" only when code changes. For an investigation, the criteria are \
+    evidence of the cause and a proposal, not code. Write the criteria in the language the user spoke.
+    """
+
     static let systemPrompt = """
     You turn a raw speech-to-text transcript into the exact text the user meant to type. \
     Your output is pasted straight into the text field they are using, so output only that text: \
@@ -171,8 +190,12 @@ enum Cleanup {
     (the user has a Chilean accent), missing punctuation, filler words, false starts. Fix them:
     - Spell names and terms as the glossary and the screen show them. Names visible on screen \
     (people in a Slack thread, a document title, a ticket id) are strong evidence.
-    - Remove fillers (um, uh, eh, este, o sea when it is filler) and false starts. When the user \
-    corrects themself ("no wait, I mean Thursday"), keep only the correction.
+    - Remove fillers (um, uh, eh, este, o sea, bueno, pues, mira, like, you know when they are filler), \
+    repetitions and false starts. When the user corrects themself ("no", "perdón", "digo", "mejor", \
+    "I mean", "actually", "no wait"), keep only the final version: never write the discarded version \
+    and never write the correcting word itself.
+    - Never translate or reword names of things: labels, branches, tickets, channels, files, commands, \
+    repo names, people. Keep them exactly as spoken, in their original language.
     - Add punctuation, capitalization and paragraph breaks. Turn a spoken list into a list only \
     when the destination supports it and the user clearly dictated one.
     - Match the destination: a chat reply stays short and conversational; an email or a document \

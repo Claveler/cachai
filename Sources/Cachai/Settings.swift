@@ -63,6 +63,12 @@ struct Config: Codable {
     var triggerKey = "rightOption"
     /// How long the trigger key must be held alone before listening starts, in milliseconds.
     var triggerDelayMs = 180
+    /// Prompt mode: when dictating to an AI agent, a task gets "Done means:" criteria.
+    /// "auto" (only in the apps below), "always" or "off".
+    var promptMode = "auto"
+    var promptApps = ["com.anthropic.claudefordesktop", "com.cmuxterm.app", "com.apple.Terminal",
+                      "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
+                      "com.todesktop.230313mzl4w4u92", "com.microsoft.VSCode"]
     var lastLanguage = "en"
     /// Apple's voice processing (as in FaceTime): echo cancellation and background-noise suppression;
     /// also makes macOS offer Mic Mode (Voice Isolation) for Cachai.
@@ -97,6 +103,8 @@ struct Config: Codable {
         useGlobeKey = try c.decodeIfPresent(Bool.self, forKey: .useGlobeKey) ?? d.useGlobeKey
         triggerKey = try c.decodeIfPresent(String.self, forKey: .triggerKey) ?? d.triggerKey
         triggerDelayMs = try c.decodeIfPresent(Int.self, forKey: .triggerDelayMs) ?? d.triggerDelayMs
+        promptMode = try c.decodeIfPresent(String.self, forKey: .promptMode) ?? d.promptMode
+        promptApps = try c.decodeIfPresent([String].self, forKey: .promptApps) ?? d.promptApps
         lastLanguage = try c.decodeIfPresent(String.self, forKey: .lastLanguage) ?? d.lastLanguage
         reduceNoise = try c.decodeIfPresent(Bool.self, forKey: .reduceNoise) ?? d.reduceNoise
         inputDeviceUID = try c.decodeIfPresent(String.self, forKey: .inputDeviceUID) ?? d.inputDeviceUID

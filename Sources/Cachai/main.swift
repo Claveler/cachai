@@ -231,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         context = ctx
         FallbackBackground.tintOpacity = min(max(config.overlayTint, 0), 1)
         LearnToast.hide()   // a new dictation takes the spot
-        overlay.show(language: language)
+        overlay.show(language: language, promptMode: ctx.promptMode && config.cleanupEnabled)
         previewPrefix = ""
         startPreview(language)
         let preview = self.preview, overlay = self.overlay

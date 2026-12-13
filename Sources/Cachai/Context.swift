@@ -12,11 +12,18 @@ struct TargetContext {
     var fieldTextFull: String?
     var selectedText: String?
     var screenshotJPEG: Data?
+    /// Dictating to an AI agent: tasks get "Done means:" criteria (see Cleanup.promptModeSection).
+    var promptMode = false
 
     /// `app`: the app to type into; defaults to the frontmost one (the Dock path passes the previous app).
     static func captureBasics(config: Config, app explicitApp: NSRunningApplication? = nil) -> TargetContext {
         let app = explicitApp ?? NSWorkspace.shared.frontmostApplication
         var ctx = TargetContext(app: app)
+        switch config.promptMode {
+        case "always": ctx.promptMode = true
+        case "off": ctx.promptMode = false
+        default: ctx.promptMode = app?.bundleIdentifier.map { config.promptApps.contains($0) } ?? false
+        }
         guard let pid = app?.processIdentifier, AXIsProcessTrusted() else { return ctx }
         EditWatcher.enableAccessibility(pid: pid)
         let axApp = AXUIElementCreateApplication(pid)

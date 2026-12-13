@@ -4,6 +4,7 @@ import AVFoundation
 import Carbon
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Holds the config while the Settings window is open; every change is saved at once
 /// and handed to the app so shortcuts, the Dock icon and the model apply immediately.
@@ -323,6 +324,27 @@ struct CleanupTab: View {
                 Toggle("The text already in the box", isOn: $model.config.sendFieldText)
             }
             .disabled(!model.config.cleanupEnabled)
+            Section("Prompt mode") {
+                Picker("When dictating to an AI agent", selection: $model.config.promptMode) {
+                    Text("In these apps").tag("auto")
+                    Text("Always").tag("always")
+                    Text("Off").tag("off")
+                }
+                Text("A task (\"fix the login bug\") gets a \"Done means:\" list of 2 to 3 checkable criteria, so the agent knows when it's finished. Questions, answers and approvals stay as they are.")
+                    .font(.callout).foregroundStyle(.secondary)
+                if model.config.promptMode == "auto" {
+                    ForEach(model.config.promptApps, id: \.self) { id in
+                        HStack {
+                            Text(Self.appName(id))
+                            Spacer()
+                            Button { model.config.promptApps.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }
+                                .buttonStyle(.borderless).help("Remove")
+                        }
+                    }
+                    Button("Add app…") { addPromptApp() }
+                }
+            }
+            .disabled(!model.config.cleanupEnabled)
             Section("Learning") {
                 Toggle("Learn from my edits", isOn: $model.config.learnFromEdits)
                 Text("After a paste, Cachai watches that box for up to 90 seconds. Small fixes you make (a word or two) teach it for next time. Stays on this Mac. See what it learned in Glossary.")
@@ -331,6 +353,23 @@ struct CleanupTab: View {
         }
         .formStyle(.grouped)
         .onAppear { model.loadOllamaModels() }
+    }
+}
+
+extension CleanupTab {
+    static func appName(_ bundleID: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID + " (not installed)" }
+        return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+    }
+
+    func addPromptApp() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        panel.prompt = "Add"
+        guard panel.runModal() == .OK, let url = panel.url,
+              let id = Bundle(url: url)?.bundleIdentifier, !model.config.promptApps.contains(id) else { return }
+        model.config.promptApps.append(id)
     }
 }
 

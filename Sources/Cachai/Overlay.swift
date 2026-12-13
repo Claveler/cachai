@@ -18,6 +18,7 @@ final class OverlayModel: ObservableObject {
     /// True for a moment after the paste: the words the cleanup changed glow in the accent.
     @Published var highlight = false
     @Published var checkProgress: CGFloat = 0
+    @Published var promptMode = false
 
     var onSend: () -> Void = {}
     var onCancel: () -> Void = {}
@@ -31,6 +32,14 @@ struct OverlayView: View {
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             languagePicker
+            if model.promptMode {
+                Text("Prompt")
+                    .font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Capsule().strokeBorder(.secondary.opacity(0.6)))
+                    .foregroundStyle(.secondary)
+                    .help("Prompt mode: a task gets \"Done means:\" criteria for the agent")
+            }
             VStack(alignment: .leading, spacing: 2) {
                 if let status { Text(status).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary) }
                 if model.words.isEmpty {
@@ -194,8 +203,9 @@ final class Overlay {
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
-    func show(language: Language) {
+    func show(language: Language, promptMode: Bool = false) {
         hideWork?.cancel()
+        model.promptMode = promptMode
         model.language = language
         model.phase = .listening
         model.text = ""
