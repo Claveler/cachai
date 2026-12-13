@@ -69,6 +69,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         registerShortcuts()
         lastLanguage = config.lastLanguage == "es" ? .spanish : .english
         globe.enabled = config.useGlobeKey
+        globe.keyCode = config.triggerKeyCode
+        globe.onCombo = { [weak self] in
+            guard let self, case .recording(_, .hold) = self.state else { return }
+            self.cancel()   // silently: no toast, the user was typing (⌥N for ñ)
+        }
         globe.onHoldStart = { [weak self] in
             guard let self else { return }
             switch self.state {
@@ -149,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             registerShortcuts()
         }
         globe.enabled = new.useGlobeKey
+        globe.keyCode = new.triggerKeyCode
         if old.showInDock != new.showInDock {
             NSApp.setActivationPolicy(new.showInDock ? .regular : .accessory)
             if !new.showInDock { SettingsWindow.show(tab: .general) }   // keep the window in front
@@ -466,7 +472,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(NSMenuItem(title: "About Cachai", action: #selector(showAbout), keyEquivalent: ""))
         menu.addItem(.separator())
         if config.useGlobeKey {
-            menu.addItem(disabled: "🌐 dictates in \(lastLanguage.displayName) (the last language used)")
+            menu.addItem(disabled: "\(config.triggerKeyLabel) dictates in \(lastLanguage.displayName) (the last language used)")
         }
         menu.addItem(NSMenuItem(title: "Dictate in English   \(config.englishShortcut.label)", action: #selector(menuDictateEnglish), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Dictate in Spanish   \(config.spanishShortcut.label)", action: #selector(menuDictateSpanish), keyEquivalent: ""))

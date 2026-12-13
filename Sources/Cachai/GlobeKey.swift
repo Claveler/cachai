@@ -1,11 +1,15 @@
 import AppKit
 import Carbon
 
-/// The 🌐 (Fn) key on its own: hold to talk, or tap to start and tap again to stop, in the last
-/// language used. Fn is a modifier, so it is watched through modifier-change events (needs
-/// Accessibility, which Cachai already has). Fn combined with another key (Fn+arrow, Fn+F5…) is
-/// left alone: a short wait before recording lets those through.
+/// A modifier key on its own (Right ⌥ by default, or 🌐 / Right ⌘): hold to talk, or tap to start
+/// and tap again to stop, in the last language used. Modifiers are watched through modifier-change
+/// events (needs Accessibility, which Cachai already has). The key combined with another key
+/// (⌥N for ñ, 🌐+arrow…) is left alone: a short wait before recording lets quick combos through,
+/// and a combo after recording started cancels it silently (onCombo).
 final class GlobeKey {
+    /// Which key triggers: kVK_RightOption, kVK_Function or kVK_RightCommand.
+    var keyCode = kVK_RightOption
+    var onCombo: () -> Void = {}      // another key pressed while held after recording started
     var onHoldStart: () -> Void = {}   // Fn held: start recording (hold mode)
     var onRelease: () -> Void = {}     // Fn released after onHoldStart
     var onTap: () -> Void = {}         // Fn tapped alone
@@ -29,8 +33,13 @@ final class GlobeKey {
     }
 
     private func flagsChanged(_ event: NSEvent) {
-        guard enabled, Int(event.keyCode) == kVK_Function else { return }
-        let fnDown = event.modifierFlags.contains(.function)
+        guard enabled, Int(event.keyCode) == keyCode else { return }
+        let fnDown: Bool
+        switch keyCode {
+        case kVK_Function: fnDown = event.modifierFlags.contains(.function)
+        case kVK_RightCommand: fnDown = event.modifierFlags.rawValue & UInt(NX_DEVICERCMDKEYMASK) != 0
+        default: fnDown = event.modifierFlags.rawValue & UInt(NX_DEVICERALTKEYMASK) != 0
+        }
         if fnDown && downAt == nil {
             downAt = Date()
             otherKeyPressed = false
@@ -56,6 +65,11 @@ final class GlobeKey {
     private func otherKey() {
         guard downAt != nil else { return }
         otherKeyPressed = true
-        if !holding { pending?.cancel() }
+        if holding {
+            holding = false        // ⌥N held a bit long: it was typing, not dictating
+            onCombo()
+        } else {
+            pending?.cancel()
+        }
     }
 }

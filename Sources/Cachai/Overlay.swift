@@ -217,7 +217,12 @@ final class Overlay {
             panel.animator().setFrame(target, display: true)
             panel.animator().alphaValue = 1
         }
-        panel.makeKey()   // active window = full Liquid Glass look; the user is talking, not typing
+        // Become the active window (full Liquid Glass look) only after half a second: a key combo
+        // typed right away (Right ⌥ then N for ñ) must still reach the user's app.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.model.phase == .listening, panel.isVisible, panel.alphaValue > 0 else { return }
+            panel.makeKey()
+        }
     }
 
     /// Gives keyboard focus back to the app the user was in, keeping the bar on screen.

@@ -9,6 +9,23 @@ enum Language: String {
 }
 
 /// A global shortcut: a Carbon key code, Carbon modifier flags, and how to show it (e.g. "⌃⌥E").
+extension Config {
+    var triggerKeyCode: Int {
+        switch triggerKey {
+        case "globe": return 0x3F        // kVK_Function
+        case "rightCommand": return 0x36 // kVK_RightCommand
+        default: return 0x3D             // kVK_RightOption
+        }
+    }
+    var triggerKeyLabel: String {
+        switch triggerKey {
+        case "globe": return "🌐"
+        case "rightCommand": return "Right ⌘"
+        default: return "Right ⌥"
+        }
+    }
+}
+
 struct Shortcut: Codable, Equatable {
     var keyCode: Int
     var modifiers: UInt32
@@ -40,8 +57,10 @@ struct Config: Codable {
     var englishShortcut = Shortcut.english
     /// Watch the text box after a paste and learn from the user's corrections (stays on this Mac).
     var learnFromEdits = true
-    /// The 🌐 key alone dictates in the last language used.
+    /// A modifier key alone dictates in the last language used.
     var useGlobeKey = true
+    /// "rightOption", "globe" or "rightCommand".
+    var triggerKey = "rightOption"
     var lastLanguage = "en"
     /// Apple's voice processing (as in FaceTime): echo cancellation and background-noise suppression;
     /// also makes macOS offer Mic Mode (Voice Isolation) for Cachai.
@@ -74,6 +93,7 @@ struct Config: Codable {
         englishShortcut = try c.decodeIfPresent(Shortcut.self, forKey: .englishShortcut) ?? d.englishShortcut
         learnFromEdits = try c.decodeIfPresent(Bool.self, forKey: .learnFromEdits) ?? d.learnFromEdits
         useGlobeKey = try c.decodeIfPresent(Bool.self, forKey: .useGlobeKey) ?? d.useGlobeKey
+        triggerKey = try c.decodeIfPresent(String.self, forKey: .triggerKey) ?? d.triggerKey
         lastLanguage = try c.decodeIfPresent(String.self, forKey: .lastLanguage) ?? d.lastLanguage
         reduceNoise = try c.decodeIfPresent(Bool.self, forKey: .reduceNoise) ?? d.reduceNoise
         inputDeviceUID = try c.decodeIfPresent(String.self, forKey: .inputDeviceUID) ?? d.inputDeviceUID

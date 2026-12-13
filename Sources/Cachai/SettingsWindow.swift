@@ -107,13 +107,17 @@ struct GeneralTab: View {
     var body: some View {
         Form {
             Section("Shortcuts") {
-                Toggle(isOn: $model.config.useGlobeKey) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("🌐 key: dictate in the last language used")
-                        Text("Needs System Settings › Keyboard › \"Press 🌐 key to\" set to Do Nothing.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
+                Toggle("One key for the last language used", isOn: $model.config.useGlobeKey)
+                Picker("Key", selection: $model.config.triggerKey) {
+                    Text("Right ⌥ Option").tag("rightOption")
+                    Text("🌐 Globe (fn)").tag("globe")
+                    Text("Right ⌘ Command").tag("rightCommand")
                 }
+                .disabled(!model.config.useGlobeKey)
+                Text(model.config.triggerKey == "globe"
+                     ? "Set System Settings › Keyboard › \"Press 🌐 key to\" to Do Nothing."
+                     : "Using the key with another one (⌥N for ñ, ⌘C) types as usual; Cachai stays out of the way.")
+                    .font(.callout).foregroundStyle(.secondary)
                 LabeledContent("English") { ShortcutField(model: model, language: .english) }
                 LabeledContent("Spanish") { ShortcutField(model: model, language: .spanish) }
                 Text("Every shortcut works the same way: hold to talk and release to paste, or tap to start and tap again. While it listens, Enter pastes and Esc cancels.")
