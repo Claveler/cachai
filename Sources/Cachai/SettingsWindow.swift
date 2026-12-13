@@ -523,7 +523,7 @@ struct GlossaryTab: View {
             } header: {
                 Text("Your terms")
             } footer: {
-                Text("One term per line, starting with \"- \". After a colon: a note for the cleanup, or \"heard as\" for words Whisper keeps getting wrong (\"- Claude: heard as cloth\"). Saved as you type.")
+                Text("One term per line, starting with \"- \". After a colon: a note for the cleanup, or \"heard as\" for words Whisper keeps getting wrong (\"- Claude: heard as cloth\"). Under \"## Snippets\": \"- my zoom link: https://…\", then saying \"my zoom link\" pastes it. Saved as you type.")
                     .font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

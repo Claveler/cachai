@@ -14,6 +14,8 @@ struct TargetContext {
     var screenshotJPEG: Data?
     /// Dictating to an AI agent: tasks get "Done means:" criteria (see Cleanup.promptModeSection).
     var promptMode = false
+    /// Edit mode: the text the user selected; what they say is an instruction for it.
+    var editSelection: String?
 
     /// `app`: the app to type into; defaults to the frontmost one (the Dock path passes the previous app).
     static func captureBasics(config: Config, app explicitApp: NSRunningApplication? = nil) -> TargetContext {

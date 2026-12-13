@@ -19,6 +19,8 @@ final class GlobeKey {
 
     private var monitors: [Any] = []
     private var downAt: Date?
+    /// Shift was held when the key went down: edit the selection instead of dictating.
+    private(set) var withShift = false
     private var otherKeyPressed = false
     private var holding = false
     private var pending: DispatchWorkItem?
@@ -44,6 +46,7 @@ final class GlobeKey {
         }
         if fnDown && downAt == nil {
             downAt = Date()
+            withShift = event.modifierFlags.contains(.shift)
             otherKeyPressed = false
             onKeyDown()
             let work = DispatchWorkItem { [weak self] in
@@ -67,8 +70,12 @@ final class GlobeKey {
         }
     }
 
+    /// Keys Cachai itself sends (the Cmd+C that copies a selection) aren't the user's combos.
+    private var ignoreKeysUntil = Date.distantPast
+    func ignoreKeys(for seconds: TimeInterval) { ignoreKeysUntil = Date().addingTimeInterval(seconds) }
+
     private func otherKey() {
-        guard downAt != nil else { return }
+        guard downAt != nil, Date() > ignoreKeysUntil else { return }
         otherKeyPressed = true
         if holding {
             holding = false        // ⌥N held a bit long: it was typing, not dictating

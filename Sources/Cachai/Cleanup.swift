@@ -24,6 +24,11 @@ enum Cleanup {
             cleaned = try await cleanLocally(raw: raw, language: language, context: context,
                                              glossary: glossary, config: config)
         }
+        if let selection = context.editSelection {
+            // Edits may expand text ("add an example"), but not without limit.
+            if cleaned.count > selection.count * 4 + 600 { throw Failure(message: "the rewrite was much longer than expected") }
+            return cleaned
+        }
         let allowance = context.promptMode ? 420.0 : 40.0   // prompt mode adds "Done means:" bullets
         if Double(cleaned.count) > Double(raw.count) * 1.6 + allowance {
             throw Failure(message: "cleanup output was much longer than what you said")
@@ -48,7 +53,7 @@ enum Cleanup {
             "keep_alive": "2h",
             "options": ["temperature": 0.2, "num_ctx": 8192],
             "messages": [
-                ["role": "system", "content": systemPrompt + (context.promptMode ? promptModeSection : "") + "\n\n<glossary>\n" + glossary.full + "\n</glossary>" + Learning.promptSection()],
+                ["role": "system", "content": systemFor(context: context, glossary: glossary)],
                 user,
             ],
         ]
@@ -105,7 +110,7 @@ enum Cleanup {
             "output_config": ["effort": "low"],
             "system": [[
                 "type": "text",
-                "text": systemPrompt + (context.promptMode ? promptModeSection : "") + "\n\n<glossary>\n" + glossary.full + "\n</glossary>" + Learning.promptSection(),
+                "text": systemFor(context: context, glossary: glossary),
                 "cache_control": ["type": "ephemeral"],
             ]],
             "messages": [["role": "user", "content": userContent(raw: raw, language: language, context: context)]],
@@ -151,16 +156,20 @@ enum Cleanup {
         var info = "App: \(context.appName)\n"
         if let title = context.windowTitle, !title.isEmpty { info += "Window title: \(title)\n" }
         info += "Spoken language: \(language.displayName)\n"
-        if let field = context.fieldText, !field.isEmpty {
+        if context.editSelection == nil, let field = context.fieldText, !field.isEmpty {
             info += "Text already in the field (the dictation is inserted at the cursor, usually at the end):\n<field>\n\(field)\n</field>\n"
         }
-        if let sel = context.selectedText {
+        if context.editSelection == nil, let sel = context.selectedText {
             info += "Selected text (the dictation replaces it):\n<selected>\n\(sel)\n</selected>\n"
         }
         if context.screenshotJPEG != nil {
             info += "The image is a screenshot of the window the user is typing in.\n"
         }
-        info += "\n<transcript>\n\(raw)\n</transcript>"
+        if let selection = context.editSelection {
+            info += "\n<selected_text>\n\(selection)\n</selected_text>\n<instruction>\n\(raw)\n</instruction>"
+        } else {
+            info += "\n<transcript>\n\(raw)\n</transcript>"
+        }
         content.append(["type": "text", "text": info])
         return content
     }
@@ -181,6 +190,26 @@ enum Cleanup {
     short, verifiable criteria specific to this task: what must be true when it is finished and how \
     to check it. Say "tests pass" only when code changes. For an investigation, the criteria are \
     evidence of the cause and a proposal, not code. Write the criteria in the language the user spoke.
+    """
+
+    static func systemFor(context: TargetContext, glossary: Glossary) -> String {
+        let base = context.editSelection != nil ? editPrompt : systemPrompt + (context.promptMode ? promptModeSection : "")
+        return base + "\n\n<glossary>\n" + glossary.full + "\n</glossary>" + Learning.promptSection()
+    }
+
+    /// Edit mode: rewrite the selection as the spoken instruction says.
+    static let editPrompt = """
+    The user selected some text and spoke an instruction for it (it was transcribed by Whisper, so \
+    it may contain misheard words: read it for its intent). Rewrite the selected text as the \
+    instruction asks and output only the result, which replaces the selection: no preamble, no \
+    quotes, no explanations, no markdown fences unless the text already uses markdown.
+    - Change only what the instruction asks; keep everything else as it was (names, numbers, \
+    links, formatting, tone).
+    - Keep the selection's language unless the instruction asks to translate.
+    - Spell names and terms as the glossary and the screen show them.
+    - Follow the Style section of the glossary.
+    - If the instruction is not about the text (noise, or a question to you), output the selected \
+    text unchanged.
     """
 
     static let systemPrompt = """

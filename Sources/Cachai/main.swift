@@ -88,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         globe.onHoldStart = { [weak self] in
             guard let self else { return }
             switch self.state {
-            case .idle: self.start(self.lastLanguage, mode: .hold)
+            case .idle: self.start(self.lastLanguage, mode: .hold, edit: self.globe.withShift)
             case .recording(_, .toggle): self.finish()
             default: break
             }
@@ -100,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         globe.onTap = { [weak self] in
             guard let self else { return }
             switch self.state {
-            case .idle: self.start(self.lastLanguage, mode: .toggle)
+            case .idle: self.start(self.lastLanguage, mode: .toggle, edit: self.globe.withShift)
             case .recording: self.finish()
             case .processing: NSSound.beep()
             }
@@ -248,17 +248,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         start(language, mode: .toggle, target: target)
     }
 
-    private func start(_ language: Language, mode: Mode, target: NSRunningApplication? = nil) {
+    private func start(_ language: Language, mode: Mode, target: NSRunningApplication? = nil, edit: Bool = false) {
         Timing.begin()
         config = Store.loadConfig()
         lastLanguage = language
         var ctx = TargetContext.captureBasics(config: config, app: target)
         Timing.mark("read target app")
         ctx.screenshotJPEG = nil
+        if edit {
+            // Edit mode: what you say is an instruction for the selected text.
+            guard config.cleanupEnabled else {
+                overlay.show(language: language)
+                overlay.set(.message, text: "Editing needs cleanup on (Settings › Cleanup)")
+                overlay.hide(after: 2.5)
+                recorder.release()
+                return
+            }
+            globe.ignoreKeys(for: 0.8)   // our own Cmd+C must not count as a ⌥ combo
+            guard let selection = Paster.copySelection() else {
+                overlay.show(language: language)
+                overlay.set(.message, text: "Select some text first, then hold ⇧ and \(config.triggerKeyLabel)")
+                overlay.hide(after: 2.5)
+                recorder.release()
+                return
+            }
+            ctx.editSelection = selection
+            ctx.promptMode = false
+        }
         context = ctx
         FallbackBackground.tintOpacity = min(max(config.overlayTint, 0), 1)
         LearnToast.hide()   // a new dictation takes the spot
-        overlay.show(language: language, promptMode: ctx.promptMode && config.cleanupEnabled)
+        overlay.show(language: language, promptMode: ctx.promptMode && config.cleanupEnabled, editing: ctx.editSelection != nil)
         Timing.mark("show bar")
         previewPrefix = ""
         startPreview(language)
@@ -383,7 +403,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             raw = Learning.applyDirectRules(glossary.applyHeardAs(raw))
             var final = raw
-            if !raw.isEmpty && config.cleanupEnabled {
+            let editing = ctxAtStart.editSelection != nil
+            let snippet = editing ? nil : glossary.snippet(for: raw)
+            if let snippet {
+                final = snippet   // a snippet trigger: paste the saved text as is
+            } else if !raw.isEmpty && config.cleanupEnabled {
                 let heardSoFar = raw
                 await MainActor.run { if self.processingID == id { overlay.set(.cleaning, text: heardSoFar) } }
                 var ctx = ctxAtStart
@@ -393,7 +417,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                         glossary: glossary, config: config)
                     if !cleaned.isEmpty { final = cleaned }
                 } catch {
-                    note = "Cleanup skipped: \(error.localizedDescription). Pasted the raw transcript."
+                    note = editing ? "Edit failed: \(error.localizedDescription). Your text is unchanged."
+                                   : "Cleanup skipped: \(error.localizedDescription). Pasted the raw transcript."
+                    if editing { final = "" }   // never paste the spoken instruction over the selection
                 }
             }
 
@@ -409,11 +435,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if let pid = ctxAtStart.app?.processIdentifier {
                         PasteEffect.play(pid: pid, text: text, from: overlay.dotScreenPoint)
                     }
-                    EditWatcher.shared.watch(app: ctxAtStart.app, before: ctxAtStart.fieldTextFull ?? "",
-                                             raw: heard, pasted: text)
+                    if !editing && snippet == nil {
+                        EditWatcher.shared.watch(app: ctxAtStart.app, before: ctxAtStart.fieldTextFull ?? "",
+                                                 raw: heard, pasted: text)
+                    }
                     self.lastResult = text
                     Store.appendHistory(app: ctxAtStart.appName, language: language, raw: heard,
-                                        final: text, note: finalNote)
+                                        final: text, note: editing ? "edit of: \(ctxAtStart.editSelection!.prefix(80))" : (snippet != nil ? "snippet" : finalNote))
                 }
                 if finalNote != nil { NSSound(named: "Basso")?.play() }
                 if text.isEmpty {
@@ -690,9 +718,10 @@ if let cases = ProcessInfo.processInfo.environment["CACHAI_CLEANUP_TEST"] {
     let done = DispatchSemaphore(value: 0)
     Task.detached {
         for line in lines {
-            let f = line.split(separator: "\t", maxSplits: 2).map(String.init)
-            guard f.count == 3 else { continue }
+            let f = line.split(separator: "\t", maxSplits: 3).map(String.init)
+            guard f.count >= 3 else { continue }
             var ctx = TargetContext(app: nil)
+            if f.count == 4 { ctx.editSelection = f[3] }   // app, lang, instruction, selection
             ctx.windowTitle = f[0]
             ctx.screenshotJPEG = shot
             let lang: Language = f[1] == "es" ? .spanish : .english

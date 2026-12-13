@@ -19,6 +19,7 @@ final class OverlayModel: ObservableObject {
     @Published var highlight = false
     @Published var checkProgress: CGFloat = 0
     @Published var promptMode = false
+    @Published var editing = false
 
     var onSend: () -> Void = {}
     var onCancel: () -> Void = {}
@@ -40,7 +41,14 @@ struct OverlayView: View {
                 .padding(.leading, 4)
                 .accessibilityLabel("Cachai")
             languagePicker
-            if model.promptMode {
+            if model.editing {
+                Text("Edit selection")
+                    .font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Capsule().fill(Color(red: 0.84, green: 0.17, blue: 0.12)))
+                    .foregroundStyle(.white)
+                    .help("What you say is an instruction for the selected text")
+            } else if model.promptMode {
                 Text("Prompt")
                     .font(.system(size: 11, weight: .semibold))
                     .padding(.horizontal, 8).padding(.vertical, 4)
@@ -211,9 +219,10 @@ final class Overlay {
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
-    func show(language: Language, promptMode: Bool = false) {
+    func show(language: Language, promptMode: Bool = false, editing: Bool = false) {
         hideWork?.cancel()
         model.promptMode = promptMode
+        model.editing = editing
         model.language = language
         model.phase = .listening
         model.text = ""

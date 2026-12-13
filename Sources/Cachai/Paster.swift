@@ -20,6 +20,30 @@ enum Paster {
         }
     }
 
+    /// Copies the selection in the frontmost app (Cmd+C) and returns it, putting the clipboard back.
+    /// Waits up to ~0.4 s for the app to answer. Nil when nothing is selected.
+    static func copySelection() -> String? {
+        let pasteboard = NSPasteboard.general
+        let saved = snapshot(pasteboard)
+        let before = pasteboard.changeCount
+        let source = CGEventSource(stateID: .combinedSessionState)
+        let down = CGEvent(keyboardEventSource: source, virtualKey: 0x08, keyDown: true)   // C
+        let up = CGEvent(keyboardEventSource: source, virtualKey: 0x08, keyDown: false)
+        down?.flags = .maskCommand
+        up?.flags = .maskCommand
+        down?.post(tap: .cghidEventTap)
+        up?.post(tap: .cghidEventTap)
+        var copied: String?
+        let deadline = Date().addingTimeInterval(0.4)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            if pasteboard.changeCount != before { copied = pasteboard.string(forType: .string); break }
+        }
+        if pasteboard.changeCount != before { restore(saved, to: pasteboard) }
+        guard let text = copied, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
+
     private static func sendCommandV() {
         let source = CGEventSource(stateID: .combinedSessionState)
         let vKey: CGKeyCode = 0x09
