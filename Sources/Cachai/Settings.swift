@@ -65,7 +65,7 @@ struct Config: Codable {
     var triggerDelayMs = 180
     /// Prompt mode: when dictating to an AI agent, a task gets "Done means:" criteria.
     /// "auto" (only in the apps below), "always" or "off".
-    var promptMode = "auto"
+    var promptMode = "off"
     var promptApps = ["com.anthropic.claudefordesktop", "com.cmuxterm.app", "com.apple.Terminal",
                       "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
                       "com.todesktop.230313mzl4w4u92", "com.microsoft.VSCode"]

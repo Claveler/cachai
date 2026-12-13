@@ -19,6 +19,7 @@ final class SettingsModel: ObservableObject {
     @Published var permissionsTick = 0
     @Published var tab: SettingsTab = .general
     @Published var keyDraft = ""
+    @Published var search = ""
     @Published var downloadLabel = ""
     @Published var learned: [LearnedFix] = Learning.loadFixes()
     @Published var microphones: [InputDevice] = AudioDevices.inputs()
@@ -83,23 +84,97 @@ extension Config: Equatable {
     }
 }
 
-enum SettingsTab: String { case general, shortcuts, microphone, cleanup, prompt, glossary, permissions }
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case general, permissions, shortcuts, microphone, cleanup, prompt, glossary
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .permissions: return "Permissions"
+        case .shortcuts: return "Shortcuts"
+        case .microphone: return "Microphone"
+        case .cleanup: return "Cleanup"
+        case .prompt: return "Prompt Mode"
+        case .glossary: return "Glossary"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .general: return "gearshape"
+        case .permissions: return "lock.shield"
+        case .shortcuts: return "keyboard"
+        case .microphone: return "mic"
+        case .cleanup: return "wand.and.stars"
+        case .prompt: return "text.badge.checkmark"
+        case .glossary: return "character.book.closed"
+        }
+    }
+
+    /// Extra words the sidebar search matches.
+    var keywords: String {
+        switch self {
+        case .general: return "dock login sounds history"
+        case .permissions: return "accessibility screen recording microphone speech"
+        case .shortcuts: return "key option globe fn hold english spanish hotkey"
+        case .microphone: return "noise voice isolation airpods headset mic mode"
+        case .cleanup: return "ollama claude model key screenshot engine"
+        case .prompt: return "agent done means terminal cmux"
+        case .glossary: return "terms words learned edits heard as"
+        }
+    }
+
+    static let groups: [(String, [SettingsTab])] = [
+        ("General", [.general, .permissions]),
+        ("Dictation", [.shortcuts, .microphone]),
+        ("Cleanup", [.cleanup, .prompt, .glossary]),
+    ]
+}
 
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
 
     var body: some View {
-        TabView(selection: $model.tab) {
-            GeneralTab(model: model).tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
-            ShortcutsTab(model: model).tabItem { Label("Shortcuts", systemImage: "keyboard") }.tag(SettingsTab.shortcuts)
-            MicrophoneTab(model: model).tabItem { Label("Microphone", systemImage: "mic") }.tag(SettingsTab.microphone)
-            CleanupTab(model: model).tabItem { Label("Cleanup", systemImage: "wand.and.stars") }.tag(SettingsTab.cleanup)
-            PromptTab(model: model).tabItem { Label("Prompt mode", systemImage: "text.badge.checkmark") }.tag(SettingsTab.prompt)
-            GlossaryTab(model: model).tabItem { Label("Glossary", systemImage: "character.book.closed") }.tag(SettingsTab.glossary)
-            PermissionsTab(model: model).tabItem { Label("Permissions", systemImage: "lock.shield") }.tag(SettingsTab.permissions)
+        NavigationSplitView {
+            List(selection: Binding(get: { Optional(model.tab) }, set: { if let t = $0 { model.tab = t } })) {
+                ForEach(SettingsTab.groups, id: \.0) { group in
+                    let items = group.1.filter(matches)
+                    if !items.isEmpty {
+                        Section(group.0) {
+                            ForEach(items) { tab in
+                                Label(tab.title, systemImage: tab.icon).tag(tab)
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .searchable(text: $model.search, placement: .sidebar, prompt: "Search")
+            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
+        } detail: {
+            detail
+                .navigationTitle(model.tab.title)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .frame(width: 620)
-        .padding(.vertical, 8)
+        .frame(minWidth: 780, minHeight: 520)
+    }
+
+    private func matches(_ tab: SettingsTab) -> Bool {
+        let q = model.search.trimmingCharacters(in: .whitespaces).lowercased()
+        return q.isEmpty || (tab.title + " " + tab.keywords).lowercased().contains(q)
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch model.tab {
+        case .general: GeneralTab(model: model)
+        case .permissions: PermissionsTab(model: model)
+        case .shortcuts: ShortcutsTab(model: model)
+        case .microphone: MicrophoneTab(model: model)
+        case .cleanup: CleanupTab(model: model)
+        case .prompt: PromptTab(model: model)
+        case .glossary: GlossaryTab(model: model)
+        }
     }
 }
 
@@ -373,10 +448,13 @@ struct PromptTab: View {
     var body: some View {
         Form {
             Section {
-                Picker("When dictating to an AI agent", selection: $model.config.promptMode) {
-                    Text("In these apps").tag("auto")
-                    Text("Always").tag("always")
-                    Text("Off").tag("off")
+                Toggle("Prompt mode", isOn: Binding(get: { model.config.promptMode != "off" },
+                                                    set: { model.config.promptMode = $0 ? "auto" : "off" }))
+                if model.config.promptMode != "off" {
+                    Picker("Use it", selection: $model.config.promptMode) {
+                        Text("In these apps").tag("auto")
+                        Text("Everywhere").tag("always")
+                    }
                 }
                 Text("A task (\"fix the login bug\") gets a \"Done means:\" list of 2 to 3 checkable criteria, so the agent knows when it's finished. Questions, answers and approvals stay as they are.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -537,16 +615,23 @@ enum SettingsWindow {
     static func show(tab: SettingsTab = .general) {
         model.config = Store.loadConfig()
         model.glossary = (try? String(contentsOf: Store.glossaryURL, encoding: .utf8)) ?? ""
-        let w = window ?? NSWindow(contentRect: .zero, styleMask: [.titled, .closable],
-                                   backing: .buffered, defer: false)
-        w.title = "Cachai Settings"
-        w.isReleasedWhenClosed = false
         model.tab = tab
-        w.contentView = NSHostingView(rootView: SettingsView(model: model))
-        w.setContentSize(w.contentView?.fittingSize ?? NSSize(width: 560, height: 520))
-        if window == nil { w.center() }
-        window = w
+        if window == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 600),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                             backing: .buffered, defer: false)
+            w.titlebarAppearsTransparent = true
+            w.titleVisibility = .hidden
+            w.toolbarStyle = .unified
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: SettingsView(model: model))
+            w.setContentSize(NSSize(width: 860, height: 600))   // same size whichever page is open
+            w.minSize = NSSize(width: 780, height: 520)
+            w.setFrameAutosaveName("CachaiSettings")
+            w.center()
+            window = w
+        }
         NSApp.activate()
-        w.makeKeyAndOrderFront(nil)
+        window?.makeKeyAndOrderFront(nil)
     }
 }

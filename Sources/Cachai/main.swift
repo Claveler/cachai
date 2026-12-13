@@ -494,6 +494,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         shot.state = config.sendScreenshot ? .on : .off
         if !config.cleanupEnabled { shot.action = nil }
         menu.addItem(shot)
+        let prompt = NSMenuItem(title: "Prompt mode (for AI agents)", action: #selector(togglePromptMode), keyEquivalent: "")
+        prompt.state = config.promptMode != "off" ? .on : .off
+        if !config.cleanupEnabled { prompt.action = nil }
+        menu.addItem(prompt)
         menu.addItem(.separator())
 
         menu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ","))
@@ -502,6 +506,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openSettingsWindow() { SettingsWindow.show() }
+
+    @objc private func togglePromptMode() {
+        config.promptMode = config.promptMode == "off" ? "auto" : "off"
+        Store.saveConfig(config)
+        SettingsWindow.model.config.promptMode = config.promptMode
+    }
 
     /// The app's own menu bar (shown while Settings or About is in front): ⌘, and the Edit
     /// commands, without which ⌘V would not paste a key into the Settings fields.
