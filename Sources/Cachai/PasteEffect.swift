@@ -35,8 +35,9 @@ enum PasteEffect {
                 log(found.map { "match \($0.coverage) at \($0.rect): \"\($0.text)\"" } ?? "no match in \(snap.lines.count) lines; bottom lines: " + snap.lines.sorted { $0.rect.minY < $1.rect.minY }.prefix(4).map(\.text).joined(separator: " | "))
                 guard let match = found, match.coverage >= 0.5 else { return }
                 let rect = match.rect.insetBy(dx: -3, dy: -3)
-                let mask = letterMask(of: rect, in: snap)
-                await MainActor.run { animate(onto: rect, mask: mask) }
+                let (mask, lightBackground) = letterMask(of: rect, in: snap)
+                log("mask \(mask != nil), light background \(lightBackground)")
+                await MainActor.run { animate(onto: rect, mask: mask, light: lightBackground) }
             }
         }
     }
@@ -45,19 +46,20 @@ enum PasteEffect {
 
     /// An alpha mask of the letters in `rect` (Cocoa screen coordinates): pixels that differ from the
     /// background (the median of the rectangle's edge) are opaque, the background is clear.
-    private static func letterMask(of rect: NSRect, in snap: ScreenText.Snapshot) -> CGImage? {
+    /// Also says whether the background is light (white text-light would make dark letters vanish).
+    private static func letterMask(of rect: NSRect, in snap: ScreenText.Snapshot) -> (CGImage?, Bool) {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let sx = CGFloat(snap.image.width) / snap.bounds.width
         let sy = CGFloat(snap.image.height) / snap.bounds.height
         let topY = primaryHeight - rect.maxY
         let crop = CGRect(x: (rect.minX - snap.bounds.minX) * sx, y: (topY - snap.bounds.minY) * sy,
                           width: rect.width * sx, height: rect.height * sy).integral
-        guard crop.width > 2, crop.height > 2, let cut = snap.image.cropping(to: crop) else { return nil }
+        guard crop.width > 2, crop.height > 2, let cut = snap.image.cropping(to: crop) else { return (nil, false) }
         let w = cut.width, h = cut.height
         var gray = [UInt8](repeating: 0, count: w * h)
         guard let gctx = CGContext(data: &gray, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
-        else { return nil }
+        else { return (nil, false) }
         gctx.draw(cut, in: CGRect(x: 0, y: 0, width: w, height: h))
         // Background: the median brightness around the edge of the crop.
         var edge: [UInt8] = []
@@ -72,13 +74,13 @@ enum PasteEffect {
         }
         guard let mctx = CGContext(data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                    space: CGColorSpaceCreateDeviceRGB(),
-                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        return mctx.makeImage()
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return (nil, bg > 140) }
+        return (mctx.makeImage(), bg > 140)
     }
 
     // MARK: animation
 
-    private static func animate(onto target: NSRect, mask: CGImage?) {
+    private static func animate(onto target: NSRect, mask: CGImage?, light: Bool) {
         log("animate onto \(target), mask \(mask != nil)")
         guard let screen = NSScreen.screens.first(where: { $0.frame.intersects(target) }) ?? NSScreen.main else { return }
         let panel = self.panel ?? makePanel()
@@ -108,8 +110,11 @@ enum PasteEffect {
         let bandWidth = max(min(t.width * 0.35, 260), 60)
         let band = CAGradientLayer()
         band.frame = CGRect(x: -bandWidth, y: 0, width: bandWidth, height: t.height)
+        // Dark backgrounds: a red edge and a white peak. Light backgrounds: white would make the
+        // letters vanish, so the peak is a deeper red instead.
+        let peak = light ? NSColor(red: 0.72, green: 0.12, blue: 0.08, alpha: 1) : NSColor.white
         band.colors = [NSColor.clear.cgColor, red.withAlphaComponent(0.95).cgColor,
-                       NSColor.white.cgColor, NSColor.clear.cgColor]
+                       peak.cgColor, NSColor.clear.cgColor]
         band.locations = [0, 0.38, 0.6, 1]
         band.startPoint = CGPoint(x: 0, y: 0.5)
         band.endPoint = CGPoint(x: 1, y: 0.5)
