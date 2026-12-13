@@ -75,6 +75,8 @@ struct Config: Codable {
     var reduceNoise = true
     /// A specific microphone's CoreAudio UID; empty = the system default.
     var inputDeviceUID = ""
+    /// Keep the audio engine running so dictation starts instantly (macOS shows the orange mic dot).
+    var keepMicReady = true
     var spanishShortcut = Shortcut.spanish
     /// How dark the floating bar is: 0 = fully see-through, 1 = solid.
     var overlayTint = 0.68
@@ -108,6 +110,7 @@ struct Config: Codable {
         lastLanguage = try c.decodeIfPresent(String.self, forKey: .lastLanguage) ?? d.lastLanguage
         reduceNoise = try c.decodeIfPresent(Bool.self, forKey: .reduceNoise) ?? d.reduceNoise
         inputDeviceUID = try c.decodeIfPresent(String.self, forKey: .inputDeviceUID) ?? d.inputDeviceUID
+        keepMicReady = try c.decodeIfPresent(Bool.self, forKey: .keepMicReady) ?? d.keepMicReady
         spanishShortcut = try c.decodeIfPresent(Shortcut.self, forKey: .spanishShortcut) ?? d.spanishShortcut
         overlayTint = try c.decodeIfPresent(Double.self, forKey: .overlayTint) ?? d.overlayTint
         whisperCLI = try c.decodeIfPresent(String.self, forKey: .whisperCLI) ?? d.whisperCLI

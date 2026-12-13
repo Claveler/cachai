@@ -231,7 +231,7 @@ struct ShortcutsTab: View {
                     Text("Right ⌘ Command").tag("rightCommand")
                 }
                 .disabled(!model.config.useGlobeKey)
-                LabeledContent("Hold before listening") {
+                LabeledContent("Hold to talk after") {
                     HStack {
                         Slider(value: Binding(get: { Double(model.config.triggerDelayMs) },
                                               set: { model.config.triggerDelayMs = Int(($0 / 10).rounded() * 10) }),
@@ -246,7 +246,7 @@ struct ShortcutsTab: View {
             } footer: {
                 Text(model.config.triggerKey == "globe"
                      ? "Shorter starts sooner. Set System Settings › Keyboard › \"Press 🌐 key to\" to Do Nothing."
-                     : "Shorter starts sooner; longer keeps ⌥ combos (ñ, é) safe. Combos always type as usual.")
+                     : "Only for holding the key: how long a hold takes to count as talking. A tap starts right away. Longer keeps ⌥ combos (ñ, é) safe.")
                     .font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -278,6 +278,13 @@ struct MicrophoneTab: View {
                     ForEach(model.microphones) { Text($0.name).tag($0.uid) }
                     if !model.config.inputDeviceUID.isEmpty && !model.microphones.contains(where: { $0.uid == model.config.inputDeviceUID }) {
                         Text("Not connected").tag(model.config.inputDeviceUID)
+                    }
+                }
+                Toggle(isOn: $model.config.keepMicReady) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep microphone ready")
+                        Text("Dictation starts instantly. macOS shows its orange mic dot while Cachai runs; nothing is kept between dictations.")
+                            .font(.callout).foregroundStyle(.secondary)
                     }
                 }
                 Toggle("Reduce background noise", isOn: $model.config.reduceNoise)

@@ -1,19 +1,45 @@
 import AVFoundation
 import Foundation
 
-/// Captures the microphone with AVAudioEngine. Every buffer goes three ways:
-/// to a 16 kHz mono WAV for Whisper, to the live preview, and to the level meter.
+/// The microphone. With "keep microphone ready" the audio engine runs all the time (macOS shows its
+/// orange mic dot), so a dictation starts instantly even with voice processing, which takes about
+/// a second to start. Between dictations nothing is written anywhere: only the last ~0.4 s is held
+/// in memory, and it becomes the start of the next recording so the first word isn't clipped.
 final class Recorder {
-    private var engine = AVAudioEngine()
+    private var engine: AVAudioEngine?
+    private var engineKey: String?          // device + noise setting the running engine was built with
+    private var monoFormat: AVAudioFormat?
+
+    private let lock = NSLock()
+    private var capturing = false
     private var file: AVAudioFile?
     private var converter: AVAudioConverter?
     private var url: URL?
+    private var preroll: [AVAudioPCMBuffer] = []
+    private let prerollSeconds = 0.4
     private(set) var startedAt: Date?
 
-    /// Called on the audio thread with each raw buffer (for live recognition).
+    /// Called on the audio thread with each mono buffer while recording (for live recognition).
     var onBuffer: ((AVAudioPCMBuffer) -> Void)?
-    /// Called on the audio thread with a 0...1 loudness value.
+    /// Called on the audio thread with a 0...1 loudness value while recording.
     var onLevel: ((Float) -> Void)?
+
+    private static let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
+                                                 channels: 1, interleaved: true)!
+
+    init() {
+        // A new microphone, AirPods connecting, or the system changing the format stops the engine:
+        // rebuild it next time (or now, when it should stay ready).
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil,
+                                               queue: .main) { [weak self] note in
+            guard let self, let e = note.object as? AVAudioEngine, e === self.engine, !self.isRecording else { return }
+            self.shutdown()
+            let config = Store.loadConfig()
+            if config.keepMicReady { try? self.warmUp(config: config) }
+        }
+    }
+
+    var isRecording: Bool { lock.lock(); defer { lock.unlock() }; return capturing }
 
     static func requestPermission(_ done: @escaping (Bool) -> Void) {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -24,8 +50,83 @@ final class Recorder {
         }
     }
 
+    /// Starts the engine (if it isn't already running with these settings) without recording.
+    func warmUp(config: Config) throws {
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+        try ensureEngine(config: config)
+    }
+
+    /// Stops the engine; the orange mic dot goes away.
+    func shutdown() {
+        lock.lock(); capturing = false; file = nil; preroll = []; lock.unlock()
+        if let engine {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
+        engine = nil
+        engineKey = nil
+    }
+
     func start(config: Config = Store.loadConfig()) throws {
-        engine = AVAudioEngine()   // fresh each time: device and voice processing are per engine
+        try ensureEngine(config: config)
+        guard let mono = monoFormat, let converter = AVAudioConverter(from: mono, to: Self.outFormat) else {
+            throw NSError(domain: "Cachai", code: 1, userInfo: [NSLocalizedDescriptionKey: "Audio format not supported"])
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cachai-\(UUID().uuidString).wav")
+        let file = try AVAudioFile(forWriting: url, settings: Self.outFormat.settings,
+                                   commonFormat: .pcmFormatInt16, interleaved: true)
+        lock.lock()
+        self.file = file
+        self.converter = converter
+        self.url = url
+        for buffer in preroll { write(buffer) }   // the moment just before the key press
+        preroll = []
+        capturing = true
+        lock.unlock()
+        startedAt = Date()
+    }
+
+    /// Stops recording and returns the WAV file plus how long it recorded.
+    func stop() -> (url: URL, seconds: TimeInterval)? {
+        lock.lock()
+        capturing = false
+        let url = self.url
+        file = nil          // closes the WAV
+        converter = nil
+        self.url = nil
+        lock.unlock()
+        guard let url, let started = startedAt else { return nil }
+        startedAt = nil
+        if !Store.loadConfig().keepMicReady { shutdown() }
+        return (url, Date().timeIntervalSince(started))
+    }
+
+    func cancel() {
+        guard let (url, _) = stop() else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    // MARK: engine
+
+    private func ensureEngine(config: Config) throws {
+        let key = "\(config.inputDeviceUID)|\(config.reduceNoise)"
+        if let engine, engine.isRunning, engineKey == key { return }
+        shutdown()
+        do {
+            try build(config: config)
+        } catch where config.reduceNoise {
+            // Noise reduction must never stop dictation: fall back to the plain microphone.
+            NSLog("Cachai: voice processing failed to start (\(error.localizedDescription)); recording without it")
+            shutdown()
+            var plain = config
+            plain.reduceNoise = false
+            try build(config: plain)
+        }
+        engineKey = key
+    }
+
+    private func build(config: Config) throws {
+        let engine = AVAudioEngine()
         let input = engine.inputNode
         // A chosen microphone (else the system default).
         if !config.inputDeviceUID.isEmpty, var device = AudioDevices.device(uid: config.inputDeviceUID),
@@ -46,45 +147,47 @@ final class Recorder {
         // Voice processing hands over several channels; the first is the cleaned-up voice. Use only it.
         let hwFormat = input.outputFormat(forBus: 0)
         guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0,
-              let inFormat = AVAudioFormat(standardFormatWithSampleRate: hwFormat.sampleRate, channels: 1) else {
+              let mono = AVAudioFormat(standardFormatWithSampleRate: hwFormat.sampleRate, channels: 1) else {
             throw NSError(domain: "Cachai", code: 1, userInfo: [NSLocalizedDescriptionKey: "No microphone input"])
         }
-        let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cachai-\(UUID().uuidString).wav")
-        let file = try AVAudioFile(forWriting: url, settings: outFormat.settings,
-                                   commonFormat: .pcmFormatInt16, interleaved: true)
-        guard let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
-            throw NSError(domain: "Cachai", code: 1, userInfo: [NSLocalizedDescriptionKey: "Audio format not supported"])
-        }
-        self.file = file
-        self.converter = converter
-        self.url = url
-
+        let maxPreroll = Int(prerollSeconds * mono.sampleRate)
         input.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] raw, _ in
-            guard let self, let buffer = Self.firstChannel(of: raw, as: inFormat) else { return }
-            self.onBuffer?(buffer)
-            self.onLevel?(Self.level(of: buffer))
-            self.write(buffer, inFormat: inFormat, outFormat: outFormat)
+            guard let self, let buffer = Self.firstChannel(of: raw, as: mono) else { return }
+            self.lock.lock()
+            let recording = self.capturing
+            if recording {
+                self.write(buffer)
+            } else {
+                self.preroll.append(buffer)
+                var frames = self.preroll.reduce(0) { $0 + Int($1.frameLength) }
+                while frames > maxPreroll, let first = self.preroll.first {
+                    frames -= Int(first.frameLength)
+                    self.preroll.removeFirst()
+                }
+            }
+            self.lock.unlock()
+            if recording {
+                self.onBuffer?(buffer)
+                self.onLevel?(Self.level(of: buffer))
+            }
         }
         engine.prepare()
         do {
             try engine.start()
-        } catch where config.reduceNoise {
-            // Noise reduction must never stop dictation: fall back to the plain microphone.
-            NSLog("Cachai: voice processing failed to start (\(error.localizedDescription)); recording without it")
+        } catch {
             input.removeTap(onBus: 0)
-            var plain = config
-            plain.reduceNoise = false
-            return try start(config: plain)
+            throw error
         }
-        startedAt = Date()
+        self.engine = engine
+        monoFormat = mono
     }
 
-    private func write(_ buffer: AVAudioPCMBuffer, inFormat: AVAudioFormat, outFormat: AVAudioFormat) {
+    /// Converts to 16 kHz and appends to the WAV. Called with the lock held.
+    private func write(_ buffer: AVAudioPCMBuffer) {
         guard let converter, let file else { return }
-        let ratio = outFormat.sampleRate / inFormat.sampleRate
+        let ratio = Self.outFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else { return }
+        guard let out = AVAudioPCMBuffer(pcmFormat: Self.outFormat, frameCapacity: capacity) else { return }
         var fed = false
         var error: NSError?
         converter.convert(to: out, error: &error) { _, status in
@@ -113,22 +216,5 @@ final class Recorder {
         let rms = (sum / Float(buffer.frameLength)).squareRoot()
         let db = 20 * log10(max(rms, 1e-6))
         return min(max((db + 50) / 45, 0), 1)   // about -50 dB silent ... -5 dB loud
-    }
-
-    /// Stops and returns the WAV file plus how long it recorded.
-    func stop() -> (url: URL, seconds: TimeInterval)? {
-        guard let url, let started = startedAt else { return nil }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        file = nil          // closes the WAV
-        converter = nil
-        self.url = nil
-        startedAt = nil
-        return (url, Date().timeIntervalSince(started))
-    }
-
-    func cancel() {
-        guard let (url, _) = stop() else { return }
-        try? FileManager.default.removeItem(at: url)
     }
 }

@@ -113,7 +113,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlay.model.onCancel = { [weak self] in self?.cancel() }
         overlay.model.onLanguage = { [weak self] in self?.switchLanguage(to: $0) }
 
-        Recorder.requestPermission { _ in }
+        Recorder.requestPermission { [weak self] granted in
+            guard let self, granted, self.config.keepMicReady else { return }
+            try? self.recorder.warmUp(config: self.config)
+        }
         LivePreview.requestPermission()
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
@@ -129,6 +132,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ) { [weak self] _ in
             guard let self else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 10) { ModelDownloader.shared.ensure(config: self.config) }
+            // The audio engine doesn't survive sleep reliably: rebuild it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                guard !self.recorder.isRecording else { return }
+                self.recorder.shutdown()
+                if self.config.keepMicReady { try? self.recorder.warmUp(config: self.config) }
+            }
         }
 
         // First run, or a permission was lost (e.g. after a rename): show what's missing.
@@ -153,6 +162,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         config = new
         if old.englishShortcut != new.englishShortcut || old.spanishShortcut != new.spanishShortcut {
             registerShortcuts()
+        }
+        if (old.keepMicReady, old.reduceNoise, old.inputDeviceUID) != (new.keepMicReady, new.reduceNoise, new.inputDeviceUID),
+           !recorder.isRecording {
+            recorder.shutdown()
+            if new.keepMicReady { try? recorder.warmUp(config: new) }
         }
         globe.enabled = new.useGlobeKey
         globe.keyCode = new.triggerKeyCode
@@ -224,16 +238,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func start(_ language: Language, mode: Mode, target: NSRunningApplication? = nil) {
+        Timing.begin()
         config = Store.loadConfig()
         lastLanguage = language
         var ctx = TargetContext.captureBasics(config: config, app: target)
+        Timing.mark("read target app")
         ctx.screenshotJPEG = nil
         context = ctx
         FallbackBackground.tintOpacity = min(max(config.overlayTint, 0), 1)
         LearnToast.hide()   // a new dictation takes the spot
         overlay.show(language: language, promptMode: ctx.promptMode && config.cleanupEnabled)
+        Timing.mark("show bar")
         previewPrefix = ""
         startPreview(language)
+        Timing.mark("start live words")
         let preview = self.preview, overlay = self.overlay
         recorder.onBuffer = { preview.append($0) }
         recorder.onLevel = { [weak self] level in
@@ -242,6 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         do {
             try recorder.start(config: config)
+        Timing.mark("start microphone")
         } catch {
             preview.stop()
             overlay.set(.message, text: "Microphone error: \(error.localizedDescription)")
@@ -253,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         state = .recording(language, mode)
         setIcon(.recording)
         if config.playSounds { NSSound(named: "Tink")?.play() }
+        Timing.mark("ready")
 
         if config.cleanupEnabled && config.sendScreenshot {
             let app = ctx.app
@@ -693,3 +713,14 @@ if ProcessInfo.processInfo.environment["CACHAI_SHOW_ABOUT"] == "1" {
     DispatchQueue.main.async { AboutWindow.show() }
 }
 app.run()
+
+/// CACHAI_TIMING=1 prints how long each step of starting a dictation takes.
+enum Timing {
+    private static var t0 = Date()
+    private static let on = ProcessInfo.processInfo.environment["CACHAI_TIMING"] == "1"
+    static func begin() { t0 = Date() }
+    static func mark(_ label: String) {
+        guard on else { return }
+        FileHandle.standardError.write(Data(String(format: "cachai-timing %6.0f ms  %@\n", Date().timeIntervalSince(t0) * 1000, label).utf8))
+    }
+}

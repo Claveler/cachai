@@ -8,7 +8,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp .build/release/Cachai "$APP/Contents/MacOS/Cachai"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-mkdir -p "$APP/Contents/Resources" && cp Resources/Cachai.icns Resources/clavel.svg Resources/wordmark.png "$APP/Contents/Resources/"
+mkdir -p "$APP/Contents/Resources" && cp Resources/Cachai.icns Resources/clavel.svg "$APP/Contents/Resources/"
 # Ad-hoc signature with a fixed designated requirement, so macOS keeps the
 # microphone / accessibility / screen permissions across rebuilds.
 codesign --force --sign - --identifier local.cachai.app \
