@@ -15,6 +15,11 @@ final class ModelDownloader: NSObject, URLSessionDataDelegate {
     private var task: URLSessionDataTask?
     private var buffer = Data()
     private var retry: Timer?
+    /// Restarts a download that has made no progress for 3 minutes (Ollama can give up on a
+    /// dropped connection without closing the request).
+    private var watchdog: Timer?
+    private var lastProgress = Date()
+    private var lastDone: Int64 = 0
     private var config = Store.loadConfig()
     private lazy var session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
 
@@ -50,8 +55,17 @@ final class ModelDownloader: NSObject, URLSessionDataDelegate {
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["model": config.ollamaModel, "stream": true])
         buffer = Data()
         status = .downloading(done: 0, total: 0)
+        lastProgress = Date()
+        lastDone = 0
         task = session.dataTask(with: request)
         task?.resume()
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            guard let self, self.task != nil else { return }
+            if Date().timeIntervalSince(self.lastProgress) > 180 {
+                self.task?.cancel()   // didComplete runs and schedules a retry
+            }
+        }
     }
 
     // Ollama streams one JSON object per line: {"status":..., "total":..., "completed":...}
@@ -67,6 +81,7 @@ final class ModelDownloader: NSObject, URLSessionDataDelegate {
             }
             if let total = (obj["total"] as? NSNumber)?.int64Value, total > 100_000_000 {
                 let done = (obj["completed"] as? NSNumber)?.int64Value ?? 0
+                if done > lastDone { lastDone = done; lastProgress = Date() }
                 status = .downloading(done: done, total: total)
             }
             if obj["status"] as? String == "success" { status = .ready }
@@ -75,6 +90,7 @@ final class ModelDownloader: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         self.task = nil
+        watchdog?.invalidate()
         if status == .ready {
             retry?.invalidate()
             Cleanup.warmUp(config: config)
@@ -86,7 +102,7 @@ final class ModelDownloader: NSObject, URLSessionDataDelegate {
 
     private func scheduleRetry() {
         retry?.invalidate()
-        retry = Timer.scheduledTimer(withTimeInterval: 180, repeats: false) { [weak self] _ in
+        retry = Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in
             guard let self else { return }
             self.ensure(config: Store.loadConfig())
         }
