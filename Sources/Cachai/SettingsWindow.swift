@@ -143,7 +143,9 @@ struct SettingsView: View {
                     if !items.isEmpty {
                         Section(group.0) {
                             ForEach(items) { tab in
-                                Label(tab.title, systemImage: tab.icon).tag(tab)
+                                Label(tab.title, systemImage: tab.icon)
+                                    .listItemTint(.monochrome)   // grey icons, like cmux; selection stays accent
+                                    .tag(tab)
                             }
                         }
                     }
