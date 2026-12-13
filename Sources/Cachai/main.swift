@@ -407,7 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if !text.isEmpty {
                     Paster.paste(text, into: ctxAtStart.app)
                     if let pid = ctxAtStart.app?.processIdentifier {
-                        PasteEffect.play(pid: pid, text: text)
+                        PasteEffect.play(pid: pid, text: text, from: overlay.dotScreenPoint)
                     }
                     EditWatcher.shared.watch(app: ctxAtStart.app, before: ctxAtStart.fieldTextFull ?? "",
                                              raw: heard, pasted: text)

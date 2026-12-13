@@ -304,6 +304,14 @@ final class Overlay {
         }
     }
 
+    /// Where the red dot in the language pill is on screen (Cocoa coordinates), while the bar shows.
+    /// The paste animation's dot sets off from here.
+    var dotScreenPoint: NSPoint? {
+        guard let panel, panel.isVisible, panel.alphaValue > 0.1 else { return nil }
+        // Leading padding 12 + mark (4 + 18) + spacing 12 + pill padding ~10 + half the dot.
+        return NSPoint(x: panel.frame.minX + 60, y: panel.frame.midY)
+    }
+
     func hide(after seconds: TimeInterval = 0) {
         hideWork?.cancel()
         let work = DispatchWorkItem { [weak self] in

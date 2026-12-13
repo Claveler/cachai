@@ -21,7 +21,8 @@ enum PasteEffect {
     }
 
     /// Call just after the paste.
-    static func play(pid: pid_t, text: String) {
+    /// `from`: the red dot in the bar; a dot flies from there to the text before the shimmer.
+    static func play(pid: pid_t, text: String, from: NSPoint? = nil) {
         guard Store.loadConfig().pasteAnimation,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { log("off or reduce motion"); return }
         // Give the app a moment to draw the pasted text.
@@ -37,7 +38,7 @@ enum PasteEffect {
                 let rect = match.rect.insetBy(dx: -3, dy: -3)
                 let (mask, lightBackground) = letterMask(of: rect, in: snap)
                 log("mask \(mask != nil), light background \(lightBackground)")
-                await MainActor.run { animate(onto: rect, mask: mask, light: lightBackground) }
+                await MainActor.run { animate(onto: rect, mask: mask, light: lightBackground, from: from) }
             }
         }
     }
@@ -80,7 +81,7 @@ enum PasteEffect {
 
     // MARK: animation
 
-    private static func animate(onto target: NSRect, mask: CGImage?, light: Bool) {
+    private static func animate(onto target: NSRect, mask: CGImage?, light: Bool, from: NSPoint? = nil) {
         log("animate onto \(target), mask \(mask != nil)")
         guard let screen = NSScreen.screens.first(where: { $0.frame.intersects(target) }) ?? NSScreen.main else { return }
         let panel = self.panel ?? makePanel()
@@ -129,14 +130,115 @@ enum PasteEffect {
                 panel.orderOut(nil)
             }
         }
+        // The handoff: the bar's red dot arcs down to the start of the text, with a short trail,
+        // and ripples where it lands. The shimmer starts when it touches down.
+        var shimmerDelay: CFTimeInterval = 0
+        if let from, screen.frame.contains(from) {
+            let start = CGPoint(x: from.x - screen.frame.minX, y: from.y - screen.frame.minY)
+            let land = CGPoint(x: t.minX + 6, y: t.midY)
+            let path = CGMutablePath()
+            path.move(to: start)
+            path.addCurve(to: land,
+                          control1: CGPoint(x: start.x - 30, y: start.y - (start.y - land.y) * 0.45),
+                          control2: CGPoint(x: land.x + 60, y: land.y + (start.y - land.y) * 0.25))
+            let flight: CFTimeInterval = 0.34
+            let now = CACurrentMediaTime()
+            let pacing = CAMediaTimingFunction(controlPoints: 0.5, 0, 0.6, 1)
+            // The tail: a short stretch of the curve that slides along just behind the head.
+            let tail = CAShapeLayer()
+            tail.path = path
+            tail.fillColor = nil
+            tail.strokeColor = red.withAlphaComponent(0.55).cgColor
+            tail.lineWidth = 3
+            tail.lineCap = .round
+            tail.shadowColor = red.cgColor
+            tail.shadowRadius = 4
+            tail.shadowOpacity = 0.7
+            tail.shadowOffset = .zero
+            tail.strokeStart = 0
+            tail.strokeEnd = 0
+            root.addSublayer(tail)
+            let head = CABasicAnimation(keyPath: "strokeEnd")
+            head.fromValue = 0
+            head.toValue = 1
+            let back = CABasicAnimation(keyPath: "strokeStart")
+            back.fromValue = -0.18
+            back.toValue = 1
+            let tailGroup = CAAnimationGroup()
+            tailGroup.animations = [head, back]
+            tailGroup.duration = flight
+            tailGroup.timingFunction = pacing
+            tailGroup.beginTime = now
+            tailGroup.fillMode = .forwards
+            tailGroup.isRemovedOnCompletion = false
+            tail.add(tailGroup, forKey: "tail")
+            // The head: the red dot itself, paced along the same curve.
+            let dot = CALayer()
+            dot.bounds = CGRect(x: 0, y: 0, width: 9, height: 9)
+            dot.cornerRadius = 4.5
+            dot.backgroundColor = red.cgColor
+            dot.shadowColor = red.cgColor
+            dot.shadowRadius = 6
+            dot.shadowOpacity = 0.9
+            dot.shadowOffset = .zero
+            dot.position = start
+            dot.opacity = 0
+            root.addSublayer(dot)
+            let move = CAKeyframeAnimation(keyPath: "position")
+            move.path = path
+            move.calculationMode = .paced       // same speed along the curve as the tail
+            move.duration = flight
+            move.timingFunction = pacing
+            move.beginTime = now
+            move.fillMode = .both
+            move.isRemovedOnCompletion = false
+            dot.add(move, forKey: "move")
+            let show = CAKeyframeAnimation(keyPath: "opacity")
+            show.values = [1, 1, 0]
+            show.keyTimes = [0, 0.9, 1]
+            show.duration = flight + 0.06
+            show.beginTime = now
+            show.fillMode = .forwards
+            show.isRemovedOnCompletion = false
+            dot.add(show, forKey: "show")
+            let ring = CALayer()
+            ring.bounds = CGRect(x: 0, y: 0, width: 26, height: 26)
+            ring.cornerRadius = 13
+            ring.borderColor = red.withAlphaComponent(0.8).cgColor
+            ring.borderWidth = 1.5
+            ring.position = CGPoint(x: land.x, y: land.y)
+            ring.opacity = 0
+            root.addSublayer(ring)
+            let ripple = CAAnimationGroup()
+            let grow = CABasicAnimation(keyPath: "transform.scale")
+            grow.fromValue = 0.3
+            grow.toValue = 1.6
+            let fadeOut = CABasicAnimation(keyPath: "opacity")
+            fadeOut.fromValue = 1
+            fadeOut.toValue = 0
+            ripple.animations = [grow, fadeOut]
+            ripple.duration = 0.4
+            ripple.beginTime = now + flight
+            ripple.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            ring.add(ripple, forKey: "ripple")
+            shimmerDelay = flight
+        }
+
         let sweep = CABasicAnimation(keyPath: "position.x")
+        sweep.beginTime = CACurrentMediaTime() + shimmerDelay
         sweep.fromValue = -bandWidth / 2
         sweep.toValue = t.width + bandWidth / 2
         sweep.duration = duration
         sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        sweep.fillMode = .forwards
+        sweep.fillMode = .both
         sweep.isRemovedOnCompletion = false
         band.add(sweep, forKey: "sweep")
+        // Keeps the transaction (and the window) alive until the dot and the shimmer have played.
+        let keepAlive = CABasicAnimation(keyPath: "opacity")
+        keepAlive.fromValue = 1
+        keepAlive.toValue = 1
+        keepAlive.duration = shimmerDelay + duration + 0.1
+        root.add(keepAlive, forKey: "keepAlive")
         CATransaction.commit()
     }
 
