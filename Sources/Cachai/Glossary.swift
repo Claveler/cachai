@@ -10,8 +10,6 @@ struct Glossary {
     var full: String = ""
     /// "- Claude: heard as cloth, clod" means: replace "cloth" or "clod" with "Claude" in the transcript.
     var heardAs: [(wrong: String, right: String)] = []
-    /// "## Snippets" section: "- my zoom link: https://…" → saying "my zoom link" pastes the text.
-    var snippets: [(trigger: String, text: String)] = []
 
     static func load() -> Glossary {
         let text = (try? String(contentsOf: Store.glossaryURL, encoding: .utf8)) ?? ""
@@ -25,11 +23,6 @@ struct Glossary {
             }
             guard line.hasPrefix("- ") else { continue }
             let body = String(line.dropFirst(2))
-            if section.hasPrefix("snippet") {
-                let parts = body.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty { g.snippets.append((parts[0], parts[1])) }
-                continue
-            }
             let term = body.split(separator: ":", maxSplits: 1).first.map(String.init)?
                 .trimmingCharacters(in: .whitespaces) ?? body
             guard !term.isEmpty else { continue }
@@ -59,21 +52,6 @@ struct Glossary {
         hint += "."
         if hint.count > 700 { hint = String(hint.prefix(700)) }
         return hint
-    }
-
-    /// The snippet whose trigger is the whole dictation ("my zoom link", "insert my zoom link",
-    /// "pega mi firma"), matching ignores case and punctuation. "\n" in a snippet becomes a line break.
-    func snippet(for spoken: String) -> String? {
-        func norm(_ s: String) -> String {
-            s.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " }
-                .split(separator: " ").joined(separator: " ")
-        }
-        var said = norm(spoken)
-        for lead in ["insert ", "paste ", "inserta ", "pega ", "pon "] where said.hasPrefix(lead) {
-            said = String(said.dropFirst(lead.count))
-        }
-        guard let hit = snippets.first(where: { norm($0.trigger) == said }) else { return nil }
-        return hit.text.replacingOccurrences(of: "\\n", with: "\n")
     }
 
     /// Fixes words Whisper reliably mishears, as listed with "heard as" in the glossary.
@@ -113,11 +91,6 @@ struct Glossary {
     - la pega
     - dale
     - acá
-
-    ## Snippets
-    # Say the phrase before the colon to paste the text after it ("\\n" for a new line). Examples:
-    # - my zoom link: https://zoom.us/j/0000000000
-    # - sign off: Thanks!\\nAndrés
 
     ## Style
     - No em dashes. Use commas, colons or separate sentences.

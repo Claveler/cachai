@@ -20,6 +20,8 @@ final class SettingsModel: ObservableObject {
     @Published var tab: SettingsTab = .general
     @Published var keyDraft = ""
     @Published var search = ""
+    @Published var snippets: [Snippet] = Snippets.load() { didSet { if snippets != oldValue { Snippets.save(snippets) } } }
+    @Published var editingSnippet: UUID?
     @Published var downloadLabel = ""
     @Published var learned: [LearnedFix] = Learning.loadFixes()
     @Published var microphones: [InputDevice] = AudioDevices.inputs()
@@ -85,7 +87,7 @@ extension Config: Equatable {
 }
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, permissions, shortcuts, microphone, cleanup, prompt, glossary
+    case general, permissions, shortcuts, microphone, snippets, cleanup, prompt, glossary
     var id: String { rawValue }
 
     var title: String {
@@ -94,6 +96,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .permissions: return "Permissions"
         case .shortcuts: return "Shortcuts"
         case .microphone: return "Microphone"
+        case .snippets: return "Snippets"
         case .cleanup: return "Cleanup"
         case .prompt: return "Prompt Mode"
         case .glossary: return "Glossary"
@@ -106,6 +109,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .permissions: return "lock.shield"
         case .shortcuts: return "keyboard"
         case .microphone: return "mic"
+        case .snippets: return "text.badge.plus"
         case .cleanup: return "wand.and.stars"
         case .prompt: return "text.badge.checkmark"
         case .glossary: return "character.book.closed"
@@ -119,6 +123,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .permissions: return "accessibility screen recording microphone speech"
         case .shortcuts: return "key option globe fn hold english spanish hotkey"
         case .microphone: return "noise voice isolation airpods headset mic mode"
+        case .snippets: return "phrase paste saved text link signature template"
         case .cleanup: return "ollama claude model key screenshot engine"
         case .prompt: return "agent done means terminal cmux"
         case .glossary: return "terms words learned edits heard as"
@@ -127,7 +132,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     static let groups: [(String, [SettingsTab])] = [
         ("General", [.general, .permissions]),
-        ("Dictation", [.shortcuts, .microphone]),
+        ("Dictation", [.shortcuts, .microphone, .snippets]),
         ("Cleanup", [.cleanup, .prompt, .glossary]),
     ]
 }
@@ -173,6 +178,7 @@ struct SettingsView: View {
         case .permissions: PermissionsTab(model: model)
         case .shortcuts: ShortcutsTab(model: model)
         case .microphone: MicrophoneTab(model: model)
+        case .snippets: SnippetsTab(model: model)
         case .cleanup: CleanupTab(model: model)
         case .prompt: PromptTab(model: model)
         case .glossary: GlossaryTab(model: model)
@@ -263,6 +269,109 @@ struct ShortcutsTab: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+// MARK: Snippets
+
+struct SnippetsTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section {
+                if model.snippets.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "text.badge.plus").font(.system(size: 28)).foregroundStyle(.secondary)
+                        Text("No snippets yet").font(.headline)
+                        Text("Save a link, a signature or a reply you type often, then paste it by saying its phrase.")
+                            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Button("New snippet") { add() }.padding(.top, 4)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 18)
+                }
+                ForEach($model.snippets) { $snippet in
+                    if model.editingSnippet == snippet.id {
+                        SnippetEditor(snippet: $snippet,
+                                      onDone: { model.editingSnippet = nil },
+                                      onDelete: { model.snippets.removeAll { $0.id == snippet.id }; model.editingSnippet = nil })
+                    } else {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(snippet.trigger.isEmpty ? "Untitled" : "“\(snippet.trigger)”")
+                                    .fontWeight(.medium)
+                                    .foregroundStyle(snippet.trigger.isEmpty ? .secondary : .primary)
+                                Text(snippet.text.isEmpty ? "Nothing to paste yet"
+                                     : snippet.text.replacingOccurrences(of: "\n", with: "  ⏎  "))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+                        }
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.editingSnippet = snippet.id }
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Say a phrase, paste a saved text")
+                    Spacer()
+                    if !model.snippets.isEmpty {
+                        Button { add() } label: { Label("New snippet", systemImage: "plus") }
+                            .buttonStyle(.borderless)
+                    }
+                }
+            } footer: {
+                Text("Dictate just the phrase, or \"insert\" and the phrase, and Cachai pastes the text exactly, with no cleanup.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { model.snippets = Snippets.load() }
+    }
+
+    private func add() {
+        let new = Snippet(trigger: "", text: "")
+        model.snippets.append(new)
+        model.editingSnippet = new.id
+    }
+}
+
+/// One snippet open for editing, in place in the list.
+struct SnippetEditor: View {
+    @Binding var snippet: Snippet
+    let onDone: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("When I say").font(.caption).foregroundStyle(.secondary)
+                TextField("", text: $snippet.trigger, prompt: Text("my zoom link"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Paste").font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: $snippet.text)
+                    .font(.body)
+                    .frame(height: 76)
+                    .padding(4)
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
+            }
+            HStack {
+                Button("Delete", role: .destructive, action: onDelete)
+                Spacer()
+                Button("Done", action: onDone).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(.vertical, 6)
     }
 }
 
@@ -523,7 +632,7 @@ struct GlossaryTab: View {
             } header: {
                 Text("Your terms")
             } footer: {
-                Text("One term per line, starting with \"- \". After a colon: a note for the cleanup, or \"heard as\" for words Whisper keeps getting wrong (\"- Claude: heard as cloth\"). Under \"## Snippets\": \"- my zoom link: https://…\", then saying \"my zoom link\" pastes it. Saved as you type.")
+                Text("One term per line, starting with \"- \". After a colon: a note for the cleanup, or \"heard as\" for words Whisper keeps getting wrong (\"- Claude: heard as cloth\"). Saved as you type.")
                     .font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

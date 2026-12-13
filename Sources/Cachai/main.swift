@@ -404,7 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             raw = Learning.applyDirectRules(glossary.applyHeardAs(raw))
             var final = raw
             let editing = ctxAtStart.editSelection != nil
-            let snippet = editing ? nil : glossary.snippet(for: raw)
+            let snippet = editing ? nil : Snippets.match(raw)
             if let snippet {
                 final = snippet   // a snippet trigger: paste the saved text as is
             } else if !raw.isEmpty && config.cleanupEnabled {
