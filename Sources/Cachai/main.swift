@@ -1,0 +1,677 @@
+import AppKit
+import ApplicationServices
+import Carbon
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private enum Mode { case hold, toggle }
+    private enum State {
+        case idle
+        case recording(Language, Mode)
+        case processing
+    }
+
+    private var statusItem: NSStatusItem!
+    private let menu = NSMenu()
+    private var state: State = .idle
+    private var config = Store.loadConfig()
+    private let recorder = Recorder()
+    private let preview = LivePreview()
+    private let overlay = Overlay()
+    private var context: TargetContext?
+    private var screenshotTask: Task<Data?, Never>?
+    private var lastResult: String?
+    private var lastNote: String?
+    /// Identifies the dictation being processed; Cancel clears it so a late result is dropped.
+    private var processingID: UUID?
+    /// Live words heard before a language switch, kept in front of the new language's words.
+    private var previewPrefix = ""
+    /// The last app the user was in that isn't Cachai: where a Dock-started dictation pastes.
+    private var lastExternalApp: NSRunningApplication?
+    private var lastLanguage: Language = .english {
+        didSet {
+            guard lastLanguage != oldValue else { return }
+            config.lastLanguage = lastLanguage.rawValue
+            Store.saveConfig(config)
+        }
+    }
+    private let globe = GlobeKey()
+    /// Voice level for the living logo: rises with each loud buffer, decays between them.
+    private var iconLevel: CGFloat = 0
+    private var iconTimer: Timer?
+    private var iconMode: Icon = .idle
+    private let dockImage = NSImageView()
+
+    private let hotKeyEnglish: UInt32 = 1
+    private let hotKeySpanish: UInt32 = 2
+    private let hotKeyEscape: UInt32 = 9
+    private let hotKeyReturn: UInt32 = 10
+    private let hotKeyEnter: UInt32 = 11
+    /// A press shorter than this is a tap: recording keeps going until the next press.
+    private let tapThreshold: TimeInterval = 0.4
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if config.showInDock { NSApp.setActivationPolicy(.regular) }
+        lastExternalApp = NSWorkspace.shared.frontmostApplication
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+            self?.lastExternalApp = app
+        }
+        Store.ensureGlossary()
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        menu.delegate = self
+        setIcon(.idle)
+        statusItem.menu = menu
+
+        NSApp.mainMenu = makeMainMenu()
+        registerShortcuts()
+        lastLanguage = config.lastLanguage == "es" ? .spanish : .english
+        globe.enabled = config.useGlobeKey
+        globe.onHoldStart = { [weak self] in
+            guard let self else { return }
+            switch self.state {
+            case .idle: self.start(self.lastLanguage, mode: .hold)
+            case .recording(_, .toggle): self.finish()
+            default: break
+            }
+        }
+        globe.onRelease = { [weak self] in
+            guard let self else { return }
+            self.shortcutReleased(self.lastLanguage)
+        }
+        globe.onTap = { [weak self] in
+            guard let self else { return }
+            switch self.state {
+            case .idle: self.start(self.lastLanguage, mode: .toggle)
+            case .recording: self.finish()
+            case .processing: NSSound.beep()
+            }
+        }
+        globe.install()
+        EditWatcher.shared.onOutcome = { outcome, final in
+            if case .idle = self.state { LearnToast.show(outcome, correctionFinal: final) }
+        }
+        SettingsWindow.model.onChange = { [weak self] in self?.settingsChanged($0) }
+        SettingsWindow.model.suspendShortcuts = { [weak self] suspended in
+            if suspended {
+                HotKeyCenter.shared.unregister(id: self?.hotKeyEnglish ?? 1)
+                HotKeyCenter.shared.unregister(id: self?.hotKeySpanish ?? 2)
+            } else {
+                self?.registerShortcuts()
+            }
+        }
+
+        overlay.model.onSend = { [weak self] in self?.finish() }
+        overlay.model.onCancel = { [weak self] in self?.cancel() }
+        overlay.model.onLanguage = { [weak self] in self?.switchLanguage(to: $0) }
+
+        Recorder.requestPermission { _ in }
+        LivePreview.requestPermission()
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(opts)
+        if config.cleanupEnabled && config.sendScreenshot && !CGPreflightScreenCaptureAccess() {
+            CGRequestScreenCaptureAccess()
+        }
+        Cleanup.warmUp(config: config)
+        ModelDownloader.shared.onStatus = { _ in SettingsWindow.model.downloadLabel = ModelDownloader.shared.label }
+        ModelDownloader.shared.ensure(config: config)
+        // After sleep (closed lid, plane), pick a cut-off download back up.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { ModelDownloader.shared.ensure(config: self.config) }
+        }
+
+        // First run, or a permission was lost (e.g. after a rename): show what's missing.
+        let missing = !AVPermission.mic || !AXIsProcessTrusted() || !LivePreview.authorized
+        if missing { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { SettingsWindow.show(tab: .permissions) } }
+    }
+
+    private func registerShortcuts() {
+        HotKeyCenter.shared.register(id: hotKeyEnglish, keyCode: config.englishShortcut.keyCode,
+                                     modifiers: config.englishShortcut.modifiers,
+                                     pressed: { [weak self] in self?.shortcutPressed(.english) },
+                                     released: { [weak self] in self?.shortcutReleased(.english) })
+        HotKeyCenter.shared.register(id: hotKeySpanish, keyCode: config.spanishShortcut.keyCode,
+                                     modifiers: config.spanishShortcut.modifiers,
+                                     pressed: { [weak self] in self?.shortcutPressed(.spanish) },
+                                     released: { [weak self] in self?.shortcutReleased(.spanish) })
+    }
+
+    /// A change from the Settings window: apply it now.
+    private func settingsChanged(_ new: Config) {
+        let old = config
+        config = new
+        if old.englishShortcut != new.englishShortcut || old.spanishShortcut != new.spanishShortcut {
+            registerShortcuts()
+        }
+        globe.enabled = new.useGlobeKey
+        if old.showInDock != new.showInDock {
+            NSApp.setActivationPolicy(new.showInDock ? .regular : .accessory)
+            if !new.showInDock { SettingsWindow.show(tab: .general) }   // keep the window in front
+        }
+        if old.ollamaModel != new.ollamaModel || old.cleanupProvider != new.cleanupProvider
+            || old.cleanupEnabled != new.cleanupEnabled {
+            Cleanup.warmUp(config: new)
+            ModelDownloader.shared.ensure(config: new)
+        }
+    }
+
+    // MARK: Shortcuts
+
+    private func shortcutPressed(_ language: Language) {
+        switch state {
+        case .idle: start(language, mode: .hold)
+        case .recording(_, .toggle): finish()
+        default: NSSound.beep()
+        }
+    }
+
+    private func shortcutReleased(_ language: Language) {
+        // Either shortcut's release ends a hold (the language may have been switched in the bar).
+        guard case .recording(let lang, .hold) = state else { return }
+        if let started = recorder.startedAt, Date().timeIntervalSince(started) < tapThreshold {
+            state = .recording(lang, .toggle)   // it was a tap: keep recording until the next press
+        } else {
+            finish()
+        }
+    }
+
+    // MARK: Recording flow
+
+    // MARK: Dock
+
+    /// Clicking the Dock icon: start (in the last language), or stop and paste.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        switch state {
+        case .idle: startFromDock(lastLanguage)
+        case .recording: finish()
+        case .processing: NSSound.beep()
+        }
+        return false
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        if case .recording = state {
+            menu.addItem(ClosureMenuItem(title: "Stop and paste") { [weak self] in self?.finish() })
+            menu.addItem(ClosureMenuItem(title: "Cancel") { [weak self] in self?.cancel() })
+        } else {
+            menu.addItem(ClosureMenuItem(title: "Dictate in English") { [weak self] in self?.startFromDock(.english) })
+            menu.addItem(ClosureMenuItem(title: "Dictate in Spanish") { [weak self] in self?.startFromDock(.spanish) })
+        }
+        return menu
+    }
+
+    /// The Dock click made Cachai the active app: hand focus back to the app the user was in,
+    /// record for it, and paste there.
+    private func startFromDock(_ language: Language) {
+        guard case .idle = state else { return }
+        let target = lastExternalApp
+        target?.activate()
+        start(language, mode: .toggle, target: target)
+    }
+
+    private func start(_ language: Language, mode: Mode, target: NSRunningApplication? = nil) {
+        config = Store.loadConfig()
+        lastLanguage = language
+        var ctx = TargetContext.captureBasics(config: config, app: target)
+        ctx.screenshotJPEG = nil
+        context = ctx
+        FallbackBackground.tintOpacity = min(max(config.overlayTint, 0), 1)
+        LearnToast.hide()   // a new dictation takes the spot
+        overlay.show(language: language)
+        previewPrefix = ""
+        startPreview(language)
+        let preview = self.preview, overlay = self.overlay
+        recorder.onBuffer = { preview.append($0) }
+        recorder.onLevel = { [weak self] level in
+            overlay.push(level: level)
+            DispatchQueue.main.async { self.map { $0.iconLevel = max($0.iconLevel, CGFloat(level)) } }
+        }
+        do {
+            try recorder.start(config: config)
+        } catch {
+            preview.stop()
+            overlay.set(.message, text: "Microphone error: \(error.localizedDescription)")
+            overlay.hide(after: 3)
+            lastNote = "Microphone error: \(error.localizedDescription)"
+            NSSound(named: "Basso")?.play()
+            return
+        }
+        state = .recording(language, mode)
+        setIcon(.recording)
+        if config.playSounds { NSSound(named: "Tink")?.play() }
+
+        if config.cleanupEnabled && config.sendScreenshot {
+            let app = ctx.app
+            screenshotTask = Task { await TargetContext.screenshot(of: app) }
+        } else {
+            screenshotTask = nil
+        }
+        HotKeyCenter.shared.register(id: hotKeyEscape, keyCode: kVK_Escape, modifiers: 0,
+                                     pressed: { [weak self] in self?.cancel() })
+        // Return (or the keypad's Enter) pastes now, like the Send button.
+        HotKeyCenter.shared.register(id: hotKeyReturn, keyCode: kVK_Return, modifiers: 0,
+                                     pressed: { [weak self] in self?.finish() })
+        HotKeyCenter.shared.register(id: hotKeyEnter, keyCode: kVK_ANSI_KeypadEnter, modifiers: 0,
+                                     pressed: { [weak self] in self?.finish() })
+        // While recording, a click on the icon stops and pastes instead of opening the menu.
+        statusItem.menu = nil
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(statusClickedWhileRecording)
+    }
+
+    private func startPreview(_ language: Language) {
+        let problem = preview.start(language: language, hints: Glossary.load().previewHints(for: language))
+        overlay.model.note = problem
+        preview.onText = { [weak self] text in
+            guard let self, case .recording = self.state else { return }
+            let joined = self.previewPrefix.isEmpty ? text : self.previewPrefix + " " + text
+            self.overlay.set(.listening, text: joined)
+        }
+    }
+
+    /// From the bar's dropdown: the paste uses the new language; live words restart in it.
+    private func switchLanguage(to language: Language) {
+        guard case .recording(let current, let mode) = state, current != language else { return }
+        state = .recording(language, mode)
+        lastLanguage = language
+        overlay.model.language = language
+        preview.stop()
+        previewPrefix = overlay.model.text
+        startPreview(language)
+    }
+
+    @objc private func statusClickedWhileRecording() {
+        if case .recording = state { finish() }
+    }
+
+    private func cancel() {
+        if case .processing = state {
+            // Too late to stop Whisper, but the result will be dropped instead of pasted.
+            processingID = nil
+            overlay.hide()
+            backToIdle(note: "Cancelled")
+            return
+        }
+        guard case .recording = state else { return }
+        recorder.cancel()
+        preview.stop()
+        overlay.hide()
+        screenshotTask?.cancel()
+        backToIdle(note: "Cancelled")
+    }
+
+    private func finish() {
+        guard case .recording(let language, _) = state, let ctxAtStart = context else { return }
+        HotKeyCenter.shared.unregister(id: hotKeyEscape)
+        HotKeyCenter.shared.unregister(id: hotKeyReturn)
+        HotKeyCenter.shared.unregister(id: hotKeyEnter)
+        preview.stop()
+        guard let (wav, seconds) = recorder.stop() else { overlay.hide(); backToIdle(note: nil); return }
+        if seconds < 0.3 {
+            try? FileManager.default.removeItem(at: wav)
+            overlay.hide()
+            backToIdle(note: "Too short, ignored")
+            return
+        }
+        overlay.set(.transcribing)
+        state = .processing
+        setIcon(.processing)
+        if config.playSounds { NSSound(named: "Pop")?.play() }
+
+        let config = self.config
+        let shotTask = screenshotTask
+        let overlay = self.overlay
+        let id = UUID()
+        processingID = id
+        let fake = ProcessInfo.processInfo.environment["CACHAI_FAKE_TRANSCRIPT"]   // for testing without a voice
+        Task.detached(priority: .userInitiated) {
+            var note: String?
+            let glossary = Glossary.load()
+            var raw = ""
+            do {
+                raw = try fake ?? Transcriber.transcribe(wav: wav, language: language,
+                                                         hint: glossary.whisperHint(for: language), config: config)
+            } catch {
+                note = error.localizedDescription
+            }
+            try? FileManager.default.removeItem(at: wav)
+
+            raw = Learning.applyDirectRules(glossary.applyHeardAs(raw))
+            var final = raw
+            if !raw.isEmpty && config.cleanupEnabled {
+                let heardSoFar = raw
+                await MainActor.run { if self.processingID == id { overlay.set(.cleaning, text: heardSoFar) } }
+                var ctx = ctxAtStart
+                ctx.screenshotJPEG = await shotTask?.value
+                do {
+                    let cleaned = try await Cleanup.run(raw: raw, language: language, context: ctx,
+                                                        glossary: glossary, config: config)
+                    if !cleaned.isEmpty { final = cleaned }
+                } catch {
+                    note = "Cleanup skipped: \(error.localizedDescription). Pasted the raw transcript."
+                }
+            }
+
+            let text = final
+            let heard = raw
+            let finalNote = note
+            await MainActor.run {
+                guard self.processingID == id else { return }   // cancelled while processing
+                self.processingID = nil
+                overlay.releaseFocus()   // keyboard back to the user's app before pasting
+                if !text.isEmpty {
+                    Paster.paste(text, into: ctxAtStart.app)
+                    EditWatcher.shared.watch(app: ctxAtStart.app, before: ctxAtStart.fieldTextFull ?? "",
+                                             raw: heard, pasted: text)
+                    self.lastResult = text
+                    Store.appendHistory(app: ctxAtStart.appName, language: language, raw: heard,
+                                        final: text, note: finalNote)
+                }
+                if finalNote != nil { NSSound(named: "Basso")?.play() }
+                if text.isEmpty {
+                    overlay.set(.message, text: finalNote ?? "Heard nothing")
+                    overlay.hide(after: 2.5)
+                } else {
+                    overlay.done(raw: heard, final: text, note: finalNote)
+                    overlay.hide(after: finalNote == nil ? 2.2 : 4)
+                }
+                self.backToIdle(note: text.isEmpty && finalNote == nil ? "Heard nothing" : finalNote)
+            }
+        }
+    }
+
+    private func backToIdle(note: String?) {
+        HotKeyCenter.shared.unregister(id: hotKeyEscape)
+        HotKeyCenter.shared.unregister(id: hotKeyReturn)
+        HotKeyCenter.shared.unregister(id: hotKeyEnter)
+        state = .idle
+        context = nil
+        screenshotTask = nil
+        lastNote = note
+        setIcon(.idle)
+        statusItem.button?.action = nil
+        statusItem.menu = menu
+    }
+
+    // MARK: Icon
+
+    private enum Icon { case idle, recording, processing }
+
+    private func setIcon(_ icon: Icon) {
+        iconMode = icon
+        iconTimer?.invalidate()
+        iconTimer = nil
+        if icon == .idle {
+            statusItem.button?.image = Glyph.menuBar()
+            statusItem.button?.image?.accessibilityDescription = "Cachai"
+            NSApp.dockTile.contentView = nil
+            NSApp.dockTile.display()
+            return
+        }
+        // The logo comes alive: bars follow the voice while recording, ripple while processing.
+        iconLevel = 0
+        dockImage.imageScaling = .scaleProportionallyUpOrDown
+        NSApp.dockTile.contentView = dockImage
+        let started = Date()
+        iconTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
+            self?.animateIcon(t: Date().timeIntervalSince(started))
+        }
+        animateIcon(t: 0)
+    }
+
+    private func animateIcon(t: TimeInterval) {
+        let levels: [CGFloat]
+        var barAlpha: CGFloat = 1
+        if iconMode == .recording {
+            let l = iconLevel
+            iconLevel *= 0.82   // fast attack (from the audio), slow release
+            let voice = [l * (0.7 + 0.3 * sin(t * 9)), l * (0.85 + 0.15 * sin(t * 7 + 1)), l * (0.7 + 0.3 * sin(t * 11 + 2))]
+            // Breathing: in silence the bars slowly rise and fall (about 3 s a breath), so a pause
+            // still reads as "listening"; the voice takes over as soon as it is louder.
+            var rest: [CGFloat] = []
+            for i in 0..<3 {
+                let wave: Double = 0.5 + 0.5 * sin(t * 2.1 - Double(i) * 0.5)
+                rest.append(CGFloat(0.12 + 0.18 * wave))
+            }
+            levels = (0..<3).map { max(voice[$0], rest[$0]) }
+            // Breathing bars are faint; bars driven by the voice are solid. Blend between the two.
+            let voicePeak = voice.max() ?? 0, restPeak = rest.max() ?? 1
+            let drive = min(max((voicePeak - restPeak * 0.8) / (restPeak * 0.8), 0), 1)
+            barAlpha = 0.45 + 0.55 * drive
+            statusItem.button?.image = Glyph.menuBar(color: NSColor(red: 0.84, green: 0.17, blue: 0.12, alpha: 1),
+                                                     levels: levels, barAlpha: barAlpha)
+        } else {
+            levels = (0..<3).map { 0.35 + 0.35 * sin(t * 6 - Double($0) * 0.9) }   // a travelling ripple
+            statusItem.button?.image = Glyph.menuBar(alpha: 0.75, levels: levels)
+        }
+        statusItem.button?.image?.accessibilityDescription = "Cachai"
+        if config.showInDock {
+            dockImage.image = Glyph.appIcon(levels: levels, barAlpha: barAlpha)
+            NSApp.dockTile.display()
+        }
+    }
+
+    // MARK: Menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        config = Store.loadConfig()
+        menu.removeAllItems()
+
+        menu.addItem(NSMenuItem(title: "About Cachai", action: #selector(showAbout), keyEquivalent: ""))
+        menu.addItem(.separator())
+        if config.useGlobeKey {
+            menu.addItem(disabled: "🌐 dictates in \(lastLanguage.displayName) (the last language used)")
+        }
+        menu.addItem(NSMenuItem(title: "Dictate in English   \(config.englishShortcut.label)", action: #selector(menuDictateEnglish), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Dictate in Spanish   \(config.spanishShortcut.label)", action: #selector(menuDictateSpanish), keyEquivalent: ""))
+        menu.addItem(.separator())
+
+        if let last = lastResult {
+            let short = last.count > 45 ? String(last.prefix(45)) + "…" : last
+            menu.addItem(NSMenuItem(title: "Copy last: \(short)", action: #selector(copyLast), keyEquivalent: ""))
+        }
+        if let note = lastNote { menu.addItem(disabled: note) }
+        if lastResult != nil || lastNote != nil { menu.addItem(.separator()) }
+
+        let cleanup = NSMenuItem(title: "Clean up text", action: #selector(toggleClaude), keyEquivalent: "")
+        cleanup.state = config.cleanupEnabled ? .on : .off
+        menu.addItem(cleanup)
+        let shot = NSMenuItem(title: "Include a screenshot for context", action: #selector(toggleScreenshot), keyEquivalent: "")
+        shot.state = config.sendScreenshot ? .on : .off
+        if !config.cleanupEnabled { shot.action = nil }
+        menu.addItem(shot)
+        menu.addItem(.separator())
+
+        menu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ","))
+        menu.addItem(NSMenuItem(title: "Quit Cachai", action: #selector(quit), keyEquivalent: "q"))
+        for item in menu.items where item.action != nil { item.target = self }
+    }
+
+    @objc private func openSettingsWindow() { SettingsWindow.show() }
+
+    /// The app's own menu bar (shown while Settings or About is in front): ⌘, and the Edit
+    /// commands, without which ⌘V would not paste a key into the Settings fields.
+    private func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About Cachai", action: #selector(showAbout), keyEquivalent: "").target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",").target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Cachai", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Quit Cachai", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+
+        let windowItem = NSMenuItem()
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = window
+        main.addItem(windowItem)
+        return main
+    }
+
+    private func mark(_ ok: Bool) -> String { ok ? "✓  " : "✗  " }
+
+    // Started from the menu: tap mode, stop by clicking the icon (or a shortcut), Esc cancels.
+    @objc private func menuDictateEnglish() { start(.english, mode: .toggle) }
+    @objc private func menuDictateSpanish() { start(.spanish, mode: .toggle) }
+
+    @objc private func copyLast() {
+        guard let last = lastResult else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(last, forType: .string)
+    }
+
+    @objc private func toggleClaude() {
+        config.cleanupEnabled.toggle()
+        Store.saveConfig(config)
+        Cleanup.warmUp(config: config)
+    }
+
+    @objc private func toggleScreenshot() {
+        config.sendScreenshot.toggle()
+        Store.saveConfig(config)
+        if config.sendScreenshot && !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+    }
+
+    @objc private func openGlossary() { openInTextEdit(Store.glossaryURL) }
+    @objc private func openSettings() { Store.saveConfig(config); openInTextEdit(Store.configURL) }
+    @objc private func openHistory() {
+        if !FileManager.default.fileExists(atPath: Store.logURL.path) {
+            try? "".write(to: Store.logURL, atomically: true, encoding: .utf8)
+        }
+        openInTextEdit(Store.logURL)
+    }
+
+    @objc private func openPrivacy() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security")!)
+    }
+
+    @objc private func showAbout() { AboutWindow.show() }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    private func openInTextEdit(_ url: URL) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-e", url.path]
+        try? p.run()
+    }
+}
+
+import AVFoundation
+enum AVPermission {
+    static var mic: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
+}
+
+extension NSMenu {
+    func addItem(disabled title: String) {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        addItem(item)
+    }
+}
+
+// Test: CACHAI_CLEANUP_TEST=/cases.tsv (app<TAB>lang<TAB>transcript per line, optional
+// CACHAI_TEST_SHOT=/screenshot.jpg) runs the real cleanup on each line, prints timing and output, exits.
+if let cases = ProcessInfo.processInfo.environment["CACHAI_CLEANUP_TEST"] {
+    let config = Store.loadConfig()
+    let glossary = Glossary.load()
+    let shot = ProcessInfo.processInfo.environment["CACHAI_TEST_SHOT"].flatMap { FileManager.default.contents(atPath: $0) }
+    let lines = ((try? String(contentsOfFile: cases, encoding: .utf8)) ?? "").split(separator: "\n")
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+        for line in lines {
+            let f = line.split(separator: "\t", maxSplits: 2).map(String.init)
+            guard f.count == 3 else { continue }
+            var ctx = TargetContext(app: nil)
+            ctx.windowTitle = f[0]
+            ctx.screenshotJPEG = shot
+            let lang: Language = f[1] == "es" ? .spanish : .english
+            let raw = glossary.applyHeardAs(f[2])
+            let t0 = Date()
+            do {
+                let out = try await Cleanup.run(raw: raw, language: lang, context: ctx, glossary: glossary, config: config)
+                print(String(format: "%.1fs", Date().timeIntervalSince(t0)) + " | " + f[2] + "\n     -> " + out)
+            } catch {
+                print("ERR | " + f[2] + " -> " + error.localizedDescription)
+            }
+        }
+        done.signal()
+    }
+    done.wait()
+    exit(0)
+}
+
+// Test: CACHAI_RECORD_TEST=seconds records with the current settings, prints the file's length
+// and loudness, and exits (checks voice processing and the chosen mic without pasting anything).
+if let secs = ProcessInfo.processInfo.environment["CACHAI_RECORD_TEST"].flatMap(Double.init) {
+    let rec = Recorder()
+    var peak: Float = 0
+    rec.onLevel = { peak = max(peak, $0) }
+    do { try rec.start(config: Store.loadConfig()) } catch { print("start failed: \(error)"); exit(1) }
+    RunLoop.main.run(until: Date().addingTimeInterval(secs))
+    if let (url, seconds) = rec.stop() {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        print(String(format: "recorded %.1fs, %d bytes, peak level %.2f, file %@", seconds, size, peak, url.path))
+    }
+    exit(0)
+}
+
+// Build step: CACHAI_ICONSET=/dir writes the app icon PNGs for iconutil and exits.
+if let dir = ProcessInfo.processInfo.environment["CACHAI_ICONSET"] {
+    for size in [16, 32, 128, 256, 512] {
+        for scale in [1, 2] {
+            let name = scale == 1 ? "icon_\(size)x\(size).png" : "icon_\(size)x\(size)@2x.png"
+            try? Glyph.appIconPNG(pixels: size * scale)?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+        }
+    }
+    exit(0)
+}
+
+// Debug: CACHAI_DUMP_GLYPH=/path.png writes the menu bar icon at 8x and exits.
+if let out = ProcessInfo.processInfo.environment["CACHAI_DUMP_GLYPH"] {
+    let img = Glyph.menuBar(color: .black)
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 144, pixelsHigh: 144, bitsPerSample: 8,
+                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                               bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 144, height: 144).fill()
+    img.draw(in: NSRect(x: 0, y: 0, width: 144, height: 144))
+    NSGraphicsContext.restoreGraphicsState()
+    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+    exit(0)
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)   // the delegate switches to .regular when the Dock icon is on
+if let tab = ProcessInfo.processInfo.environment["CACHAI_SHOW_SETTINGS"].flatMap(SettingsTab.init(rawValue:)) {
+    DispatchQueue.main.async { SettingsWindow.show(tab: tab) }
+}
+if ProcessInfo.processInfo.environment["CACHAI_SHOW_ABOUT"] == "1" {
+    DispatchQueue.main.async { AboutWindow.show() }
+}
+app.run()

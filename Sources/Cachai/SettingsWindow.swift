@@ -1,0 +1,444 @@
+import AppKit
+import ApplicationServices
+import AVFoundation
+import Carbon
+import ServiceManagement
+import SwiftUI
+
+/// Holds the config while the Settings window is open; every change is saved at once
+/// and handed to the app so shortcuts, the Dock icon and the model apply immediately.
+final class SettingsModel: ObservableObject {
+    @Published var config: Config { didSet { if config != oldValue { Store.saveConfig(config); onChange(config) } } }
+    @Published var glossary: String { didSet { try? glossary.write(to: Store.glossaryURL, atomically: true, encoding: .utf8) } }
+    @Published var ollamaModels: [String] = []
+    @Published var ollamaError: String?
+    @Published var hasKey: Bool
+    @Published var openAtLogin: Bool
+    @Published var recordingShortcut: Language?
+    @Published var permissionsTick = 0
+    @Published var tab: SettingsTab = .general
+    @Published var keyDraft = ""
+    @Published var downloadLabel = ""
+    @Published var learned: [LearnedFix] = Learning.loadFixes()
+    @Published var microphones: [InputDevice] = AudioDevices.inputs()
+    @Published var micMode = AudioDevices.micModeName
+
+    func removeLearned(_ fix: LearnedFix) {
+        learned.removeAll { $0.id == fix.id }
+        Learning.saveFixes(learned)
+    }
+    /// The key monitor while a shortcut field is listening.
+    var shortcutMonitor: Any?
+
+    var onChange: (Config) -> Void = { _ in }
+    var suspendShortcuts: (Bool) -> Void = { _ in }
+
+    init() {
+        let config = Store.loadConfig()
+        self.config = config
+        glossary = (try? String(contentsOf: Store.glossaryURL, encoding: .utf8)) ?? ""
+        hasKey = Store.readAPIKey(service: config.keychainService) != nil
+        openAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    func loadOllamaModels() {
+        guard let url = URL(string: config.ollamaURL + "/api/tags") else { return }
+        URLSession.shared.dataTask(with: url) { data, _, error in
+            let names = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["models"]
+                         as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+            DispatchQueue.main.async {
+                self.ollamaModels = names.sorted()
+                self.ollamaError = error != nil ? "Ollama isn't running (brew services start ollama)"
+                    : names.isEmpty ? "No models downloaded yet" : nil
+            }
+        }.resume()
+    }
+
+    func setOpenAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSSound.beep()
+        }
+        openAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    func saveKey(_ key: String) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Store.saveAPIKey(trimmed, service: config.keychainService)
+        hasKey = Store.readAPIKey(service: config.keychainService) != nil
+    }
+
+    func removeKey() {
+        Store.deleteAPIKey(service: config.keychainService)
+        hasKey = false
+    }
+}
+
+extension Config: Equatable {
+    static func == (a: Config, b: Config) -> Bool {
+        (try? JSONEncoder().encode(a)) == (try? JSONEncoder().encode(b))
+    }
+}
+
+enum SettingsTab: String { case general, cleanup, glossary, permissions }
+
+struct SettingsView: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        TabView(selection: $model.tab) {
+            GeneralTab(model: model).tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
+            CleanupTab(model: model).tabItem { Label("Cleanup", systemImage: "wand.and.stars") }.tag(SettingsTab.cleanup)
+            GlossaryTab(model: model).tabItem { Label("Glossary", systemImage: "character.book.closed") }.tag(SettingsTab.glossary)
+            PermissionsTab(model: model).tabItem { Label("Permissions", systemImage: "lock.shield") }.tag(SettingsTab.permissions)
+        }
+        .frame(width: 560)
+        .padding(.vertical, 8)
+    }
+}
+
+// MARK: General
+
+struct GeneralTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section("Shortcuts") {
+                Toggle(isOn: $model.config.useGlobeKey) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("🌐 key: dictate in the last language used")
+                        Text("Needs System Settings › Keyboard › \"Press 🌐 key to\" set to Do Nothing.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                LabeledContent("English") { ShortcutField(model: model, language: .english) }
+                LabeledContent("Spanish") { ShortcutField(model: model, language: .spanish) }
+                Text("Every shortcut works the same way: hold to talk and release to paste, or tap to start and tap again. While it listens, Enter pastes and Esc cancels.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section("Microphone") {
+                Picker("Microphone", selection: $model.config.inputDeviceUID) {
+                    Text("System default").tag("")
+                    ForEach(model.microphones) { Text($0.name).tag($0.uid) }
+                    if !model.config.inputDeviceUID.isEmpty && !model.microphones.contains(where: { $0.uid == model.config.inputDeviceUID }) {
+                        Text("Not connected").tag(model.config.inputDeviceUID)
+                    }
+                }
+                Toggle("Reduce background noise", isOn: $model.config.reduceNoise)
+                LabeledContent("Mic mode") {
+                    HStack {
+                        Text(model.micMode).foregroundStyle(.secondary)
+                        Button("Change…") { AudioDevices.showMicModes() }
+                    }
+                }
+                .disabled(!model.config.reduceNoise)
+                Text("In a busy office: pick Voice Isolation to favour the voice closest to the mic, and use a mic near your mouth (AirPods, a headset). If a chosen mic isn't connected, Cachai uses the system default.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section("App") {
+                Toggle("Show in Dock", isOn: $model.config.showInDock)
+                Toggle("Open at login", isOn: Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
+                Toggle("Play sounds", isOn: $model.config.playSounds)
+            }
+            Section("History") {
+                LabeledContent("What Whisper heard and what was pasted") {
+                    HStack {
+                        Button("Open") { NSWorkspace.shared.open(Store.logURL) }
+                        Button("Clear…") { clearHistory() }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            model.microphones = AudioDevices.inputs()
+            model.micMode = AudioDevices.micModeName
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.microphones = AudioDevices.inputs()
+            model.micMode = AudioDevices.micModeName
+        }
+    }
+
+    private func clearHistory() {
+        let alert = NSAlert()
+        alert.messageText = "Clear the dictation history?"
+        alert.informativeText = "This deletes the log of everything you've dictated. It can't be undone."
+        alert.addButton(withTitle: "Clear")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            try? "".write(to: Store.logURL, atomically: true, encoding: .utf8)
+        }
+    }
+}
+
+/// Click, then press the new key combination (at least one of ⌃ ⌥ ⌘). Esc keeps the old one.
+struct ShortcutField: View {
+    @ObservedObject var model: SettingsModel
+    let language: Language
+
+    private var current: Shortcut {
+        language == .english ? model.config.englishShortcut : model.config.spanishShortcut
+    }
+    private var isRecording: Bool { model.recordingShortcut == language }
+
+    var body: some View {
+        Button(isRecording ? "Press keys…" : current.label) { isRecording ? stop() : begin() }
+            .frame(minWidth: 110)
+            .onDisappear { stop() }
+    }
+
+    private func begin() {
+        model.recordingShortcut = language
+        model.suspendShortcuts(true)
+        model.shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == UInt16(kVK_Escape) { stop(); return nil }
+            let flags = event.modifierFlags.intersection([.control, .option, .command, .shift])
+            guard !flags.intersection([.control, .option, .command]).isEmpty else { NSSound.beep(); return nil }
+            var carbon: UInt32 = 0
+            if flags.contains(.control) { carbon |= UInt32(controlKey) }
+            if flags.contains(.option) { carbon |= UInt32(optionKey) }
+            if flags.contains(.command) { carbon |= UInt32(cmdKey) }
+            if flags.contains(.shift) { carbon |= UInt32(shiftKey) }
+            var label = ""
+            if flags.contains(.control) { label += "⌃" }
+            if flags.contains(.option) { label += "⌥" }
+            if flags.contains(.shift) { label += "⇧" }
+            if flags.contains(.command) { label += "⌘" }
+            label += Self.keyName(event)
+            let shortcut = Shortcut(keyCode: Int(event.keyCode), modifiers: carbon, label: label)
+            let other = language == .english ? model.config.spanishShortcut : model.config.englishShortcut
+            if shortcut.keyCode == other.keyCode && shortcut.modifiers == other.modifiers { NSSound.beep(); return nil }
+            if language == .english { model.config.englishShortcut = shortcut } else { model.config.spanishShortcut = shortcut }
+            stop()
+            return nil
+        }
+    }
+
+    private func stop() {
+        guard model.recordingShortcut == language else { return }
+        if let monitor = model.shortcutMonitor { NSEvent.removeMonitor(monitor) }
+        model.shortcutMonitor = nil
+        do {
+            model.recordingShortcut = nil
+            model.suspendShortcuts(false)
+        }
+    }
+
+    private static func keyName(_ event: NSEvent) -> String {
+        switch Int(event.keyCode) {
+        case kVK_Space: return "Space"
+        case kVK_Return: return "↩"
+        case kVK_Tab: return "⇥"
+        default:
+            // Function-key codes aren't in order (F1 is 122, F2 is 120…), so look them up.
+            let functionKeys: [Int: String] = [
+                kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6",
+                kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12",
+                kVK_F13: "F13", kVK_F14: "F14", kVK_F15: "F15", kVK_F16: "F16", kVK_F17: "F17",
+                kVK_F18: "F18", kVK_F19: "F19", kVK_F20: "F20",
+            ]
+            if let name = functionKeys[Int(event.keyCode)] { return name }
+            let chars = event.charactersIgnoringModifiers?.uppercased() ?? ""
+            return chars.isEmpty ? "Key \(event.keyCode)" : chars
+        }
+    }
+}
+
+// MARK: Cleanup
+
+struct CleanupTab: View {
+    @ObservedObject var model: SettingsModel
+
+    private let claudeModels = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Clean up the transcript", isOn: $model.config.cleanupEnabled)
+                Text("Fixes names and jargon, removes filler words, keeps only your corrections, and fits the text to the app you're in. Off: Cachai pastes exactly what Whisper heard.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section("Where it runs") {
+                Picker("Engine", selection: $model.config.cleanupProvider) {
+                    Text("On this Mac (free, private)").tag("ollama")
+                    Text("Claude (needs a key)").tag("claude")
+                }
+                .pickerStyle(.radioGroup)
+                if model.config.cleanupProvider == "claude" {
+                    Picker("Model", selection: $model.config.model) {
+                        ForEach(claudeModels + (claudeModels.contains(model.config.model) ? [] : [model.config.model]), id: \.self) { Text($0) }
+                    }
+                    if model.hasKey {
+                        LabeledContent("API key") {
+                            HStack { Text("Saved in Keychain").foregroundStyle(.secondary); Button("Remove") { model.removeKey() } }
+                        }
+                    } else {
+                        LabeledContent("API key") {
+                            HStack {
+                                SecureField("Paste your key", text: $model.keyDraft).frame(width: 220)
+                                Button("Save") { model.saveKey(model.keyDraft); model.keyDraft = "" }.disabled(model.keyDraft.isEmpty)
+                            }
+                        }
+                    }
+                    Text("Your words, the app name and (if on) a screenshot are sent to Anthropic.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Picker("Model", selection: $model.config.ollamaModel) {
+                        ForEach(model.ollamaModels + (model.ollamaModels.contains(model.config.ollamaModel) ? [] : [model.config.ollamaModel]), id: \.self) { Text($0) }
+                    }
+                    if !model.downloadLabel.isEmpty && model.downloadLabel != "Model ready" {
+                        Text(model.downloadLabel + ". It keeps going in the background and resumes after sleep or a lost connection.")
+                            .font(.callout).foregroundStyle(.orange)
+                    } else if let err = model.ollamaError {
+                        Text(err).font(.callout).foregroundStyle(.orange)
+                    } else {
+                        Text("Runs in Ollama on this Mac. Nothing leaves your computer.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .disabled(!model.config.cleanupEnabled)
+            Section("Context it can see") {
+                Toggle("A screenshot of the window you're typing in", isOn: $model.config.sendScreenshot)
+                Toggle("The text already in the box", isOn: $model.config.sendFieldText)
+            }
+            .disabled(!model.config.cleanupEnabled)
+            Section("Learning") {
+                Toggle("Learn from my edits", isOn: $model.config.learnFromEdits)
+                Text("After a paste, Cachai watches that box for up to 90 seconds. Small fixes you make (a word or two) teach it for next time. Stays on this Mac. See what it learned in Glossary.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { model.loadOllamaModels() }
+    }
+}
+
+// MARK: Glossary
+
+struct GlossaryTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("One term per line, starting with \"- \". After a colon: a note for the cleanup, or \"heard as\" for words Whisper keeps getting wrong (\"- Claude: heard as cloth\"). Saved as you type.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextEditor(text: $model.glossary)
+                .font(.system(size: 13, design: .monospaced))
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+                .frame(height: 250)
+            Text("Learned from your edits").font(.headline).padding(.top, 6)
+            if model.learned.isEmpty {
+                Text("Nothing yet. Fix a word after a paste and it shows up here; the same fix twice becomes a rule.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(model.learned.sorted { $0.count > $1.count }) { fix in
+                            HStack {
+                                Text("\(fix.wrong)  →  \(fix.right)").font(.system(size: 13))
+                                Spacer()
+                                Text(fix.isRule ? (fix.replaceDirectly ? "Always fixed" : "Hint for cleanup") : "Seen once")
+                                    .font(.callout).foregroundStyle(fix.isRule ? .primary : .secondary)
+                                Text("×\(fix.count)").font(.callout).foregroundStyle(.secondary).frame(width: 34, alignment: .trailing)
+                                Button { model.removeLearned(fix) } label: { Image(systemName: "minus.circle") }
+                                    .buttonStyle(.borderless)
+                                    .help("Forget this fix")
+                            }
+                            .padding(.vertical, 5)
+                            Divider()
+                        }
+                    }
+                }
+                .frame(maxHeight: 120)
+            }
+        }
+        .padding(20)
+        .onAppear { model.learned = Learning.loadFixes() }
+    }
+}
+
+// MARK: Permissions
+
+struct PermissionsTab: View {
+    @ObservedObject var model: SettingsModel
+    private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        Form {
+            Section {
+                row("Microphone", "To hear you.", AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+                    pane: "Privacy_Microphone") { Recorder.requestPermission { _ in model.permissionsTick += 1 } }
+                row("Accessibility", "To paste, and to read the box you're typing in.", AXIsProcessTrusted(),
+                    pane: "Privacy_Accessibility") {
+                    _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+                }
+                row("Speech Recognition", "For the live words while you talk (stays on this Mac).", LivePreview.authorized,
+                    pane: "Privacy_SpeechRecognition") { LivePreview.requestPermission() }
+                row("Screen Recording", "For the screenshot the cleanup uses as context.", CGPreflightScreenCaptureAccess(),
+                    pane: "Privacy_ScreenCapture") { CGRequestScreenCaptureAccess() }
+            } footer: {
+                Text("macOS asks again after Cachai is rebuilt under a new name. Changes show here within a couple of seconds.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .multilineTextAlignment(.leading)
+            }
+            Section("Files") {
+                LabeledContent("Whisper model", value: FileManager.default.fileExists(atPath: model.config.whisperModel) ? "✓ Installed" : "✗ Missing")
+            }
+        }
+        .formStyle(.grouped)
+        .id(model.permissionsTick)
+        .onReceive(timer) { _ in model.permissionsTick += 1 }
+    }
+
+    private func row(_ title: String, _ why: String, _ granted: Bool, pane: String,
+                     request: @escaping () -> Void) -> some View {
+        LabeledContent {
+            if granted {
+                Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else {
+                Button("Allow…") {
+                    request()
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(why).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+// MARK: Window
+
+enum SettingsWindow {
+    private static var window: NSWindow?
+    static let model = SettingsModel()
+
+    static func show(tab: SettingsTab = .general) {
+        model.config = Store.loadConfig()
+        model.glossary = (try? String(contentsOf: Store.glossaryURL, encoding: .utf8)) ?? ""
+        let w = window ?? NSWindow(contentRect: .zero, styleMask: [.titled, .closable],
+                                   backing: .buffered, defer: false)
+        w.title = "Cachai Settings"
+        w.isReleasedWhenClosed = false
+        model.tab = tab
+        w.contentView = NSHostingView(rootView: SettingsView(model: model))
+        w.setContentSize(w.contentView?.fittingSize ?? NSSize(width: 560, height: 520))
+        if window == nil { w.center() }
+        window = w
+        NSApp.activate()
+        w.makeKeyAndOrderFront(nil)
+    }
+}

@@ -1,0 +1,74 @@
+import AppKit
+import ApplicationServices
+import ScreenCaptureKit
+
+/// What the user is typing into, captured when they start talking.
+struct TargetContext {
+    let app: NSRunningApplication?
+    var appName: String { app?.localizedName ?? "Unknown app" }
+    var windowTitle: String?
+    var fieldText: String?
+    /// The whole box before the paste, for spotting the user's edits afterwards.
+    var fieldTextFull: String?
+    var selectedText: String?
+    var screenshotJPEG: Data?
+
+    /// `app`: the app to type into; defaults to the frontmost one (the Dock path passes the previous app).
+    static func captureBasics(config: Config, app explicitApp: NSRunningApplication? = nil) -> TargetContext {
+        let app = explicitApp ?? NSWorkspace.shared.frontmostApplication
+        var ctx = TargetContext(app: app)
+        guard let pid = app?.processIdentifier, AXIsProcessTrusted() else { return ctx }
+        EditWatcher.enableAccessibility(pid: pid)
+        let axApp = AXUIElementCreateApplication(pid)
+        if let window: AXUIElement = axValue(axApp, kAXFocusedWindowAttribute) {
+            ctx.windowTitle = axValue(window, kAXTitleAttribute)
+        }
+        guard config.sendFieldText || config.learnFromEdits,
+              let field: AXUIElement = axValue(axApp, kAXFocusedUIElementAttribute) else { return ctx }
+        if let value: String = axValue(field, kAXValueAttribute) {
+            ctx.fieldTextFull = value                       // kept locally, for learning from edits
+            if config.sendFieldText { ctx.fieldText = String(value.suffix(1500)) }   // sent to cleanup
+        }
+        if config.sendFieldText, let sel: String = axValue(field, kAXSelectedTextAttribute), !sel.isEmpty {
+            ctx.selectedText = String(sel.prefix(1500))
+        }
+        return ctx
+    }
+
+    private static func axValue<T>(_ element: AXUIElement, _ attribute: String) -> T? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
+        return value as? T
+    }
+
+    /// Screenshot of the target app's frontmost window, long edge capped at 1568 px, as JPEG.
+    static func screenshot(of app: NSRunningApplication?) async -> Data? {
+        guard let pid = app?.processIdentifier else { return nil }
+        // CGWindowList is ordered front to back, so the first normal window of the app is the one in use.
+        let infos = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                     as? [[String: Any]]) ?? []
+        guard let windowID = infos.first(where: {
+            ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+        })?[kCGWindowNumber as String] as? CGWindowID else { return nil }
+
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let window = content.windows.first(where: { $0.windowID == windowID }) else { return nil }
+            let filter = SCContentFilter(desktopIndependentWindow: window)
+            let cfg = SCStreamConfiguration()
+            let scale = CGFloat(filter.pointPixelScale)
+            var w = window.frame.width * scale, h = window.frame.height * scale
+            let longEdge = max(w, h)
+            if longEdge > 1568 { w *= 1568 / longEdge; h *= 1568 / longEdge }
+            cfg.width = Int(w)
+            cfg.height = Int(h)
+            cfg.showsCursor = false
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+            let rep = NSBitmapImageRep(cgImage: image)
+            return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.7])
+        } catch {
+            NSLog("Cachai: screenshot failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+}
