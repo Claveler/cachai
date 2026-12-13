@@ -9,7 +9,16 @@ enum PasteEffect {
     private static var panel: NSPanel?
     /// Test mode (CACHAI_FX_TEST): log each step to stderr.
     static var debug = false
-    private static func log(_ m: String) { if debug { FileHandle.standardError.write(Data("fx: \(m)\n".utf8)) } }
+    /// Each step also goes to Application Support/Cachai/effect.log (last ~200 lines), to see why an
+    /// animation didn't play in some app.
+    private static func log(_ m: String) {
+        if debug { FileHandle.standardError.write(Data("fx: \(m)\n".utf8)) }
+        let url = Store.dir.appendingPathComponent("effect.log")
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        var lines = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        lines.append("[\(stamp)] \(m)")
+        try? lines.suffix(200).joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
 
     /// Call just after the paste.
     static func play(pid: pid_t, text: String) {
@@ -18,9 +27,12 @@ enum PasteEffect {
         // Give the app a moment to draw the pasted text.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             Task.detached(priority: .userInitiated) {
+                let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "?"
+                log("paste in \(appName): \"\(text.prefix(60))\"")
                 guard let snap = await ScreenText.windowSnapshot(pid: pid, accurate: false) else { log("no capture"); return }
+                log("captured window \(Int(snap.bounds.width))x\(Int(snap.bounds.height)) at \(Int(snap.bounds.minX)),\(Int(snap.bounds.minY))")
                 let found = ScreenText.find(text, in: snap.lines)
-                log(found.map { "match \($0.coverage) at \($0.rect)" } ?? "no match in \(snap.lines.count) lines")
+                log(found.map { "match \($0.coverage) at \($0.rect): \"\($0.text)\"" } ?? "no match in \(snap.lines.count) lines; bottom lines: " + snap.lines.sorted { $0.rect.minY < $1.rect.minY }.prefix(4).map(\.text).joined(separator: " | "))
                 guard let match = found, match.coverage >= 0.5 else { return }
                 let rect = match.rect.insetBy(dx: -3, dy: -3)
                 let mask = letterMask(of: rect, in: snap)
