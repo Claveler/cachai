@@ -7,6 +7,9 @@ import QuartzCore
 /// Drawn in a transparent, click-through window over the screen; nothing touches the other app.
 enum PasteEffect {
     private static var panel: NSPanel?
+    /// Test mode (CACHAI_FX_TEST): log each step to stderr.
+    static var debug = false
+    private static func log(_ m: String) { if debug { FileHandle.standardError.write(Data("fx: \(m)\n".utf8)) } }
 
     /// Call just after the paste. Finds the pasted text by screenshotting the app's window and reading
     /// it (ScreenText), then plays the effect on it. No match, no animation.
@@ -17,7 +20,9 @@ enum PasteEffect {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             Task.detached(priority: .userInitiated) {
                 let lines = await ScreenText.windowLines(pid: pid, accurate: false)
-                guard let match = ScreenText.find(text, in: lines), match.coverage >= 0.5 else { return }
+                let found = ScreenText.find(text, in: lines)
+                log(found.map { "match \($0.coverage) at \($0.rect)" } ?? "no match in \(lines.count) lines")
+                guard let match = found, match.coverage >= 0.5 else { return }
                 var r = match.rect.insetBy(dx: -4, dy: -3)
                 // Keep the effect to a readable area: very long pastes get the last ~4 lines.
                 if r.height > 160 { r = NSRect(x: r.minX, y: r.minY, width: r.width, height: 160) }

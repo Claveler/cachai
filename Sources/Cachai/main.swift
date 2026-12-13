@@ -644,6 +644,19 @@ extension NSMenu {
     }
 }
 
+// Test: CACHAI_FX_TEST="text" CACHAI_FIND_APP="cmux" plays the paste animation on that text if it is
+// visible in the app's window (nothing is pasted), logs each step to stderr, and exits after 3 s.
+if let needle = ProcessInfo.processInfo.environment["CACHAI_FX_TEST"],
+   let appName = ProcessInfo.processInfo.environment["CACHAI_FIND_APP"],
+   let target = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == appName }) {
+    PasteEffect.debug = true
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    PasteEffect.play(pid: target.processIdentifier, text: needle)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { exit(0) }
+    NSApp.run()
+}
+
 // Test: CACHAI_FIND_TEST="text" CACHAI_FIND_APP="cmux" screenshots that app's window, finds the text,
 // prints where and how long it took (read-only), and exits.
 if let needle = ProcessInfo.processInfo.environment["CACHAI_FIND_TEST"],
