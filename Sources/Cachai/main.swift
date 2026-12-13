@@ -402,12 +402,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try? FileManager.default.removeItem(at: wav)
 
             raw = Learning.applyDirectRules(glossary.applyHeardAs(raw))
+            if config.formatCommands && ctxAtStart.editSelection == nil { raw = FormatCommands.apply(raw) }
             var final = raw
             let editing = ctxAtStart.editSelection != nil
             let snippet = editing ? nil : Snippets.match(raw)
             if let snippet {
                 final = snippet   // a snippet trigger: paste the saved text as is
-            } else if !raw.isEmpty && config.cleanupEnabled {
+            } else if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && config.cleanupEnabled {
                 let heardSoFar = raw
                 await MainActor.run { if self.processingID == id { overlay.set(.cleaning, text: heardSoFar) } }
                 var ctx = ctxAtStart
@@ -683,6 +684,12 @@ if let needle = ProcessInfo.processInfo.environment["CACHAI_FX_TEST"],
     PasteEffect.play(pid: target.processIdentifier, text: needle)
     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { exit(0) }
     NSApp.run()
+}
+
+// Test: CACHAI_FORMAT_TEST="text" prints the text after spoken formatting commands, and exits.
+if let t = ProcessInfo.processInfo.environment["CACHAI_FORMAT_TEST"] {
+    print(FormatCommands.apply(t).replacingOccurrences(of: "\n", with: "⏎"))
+    exit(0)
 }
 
 // Test: CACHAI_FIND_TEST="text" CACHAI_FIND_APP="cmux" screenshots that app's window, finds the text,

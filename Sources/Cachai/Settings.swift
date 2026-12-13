@@ -66,6 +66,8 @@ struct Config: Codable {
     var triggerKey = "rightOption"
     /// How long the trigger key must be held alone before listening starts, in milliseconds.
     var triggerDelayMs = 180
+    /// "new paragraph", "nueva línea"… said between sentences become breaks.
+    var formatCommands = true
     /// Prompt mode: when dictating to an AI agent, a task gets "Done means:" criteria.
     /// "auto" (only in the apps below), "always" or "off".
     var promptMode = "off"
@@ -109,6 +111,7 @@ struct Config: Codable {
         useGlobeKey = try c.decodeIfPresent(Bool.self, forKey: .useGlobeKey) ?? d.useGlobeKey
         triggerKey = try c.decodeIfPresent(String.self, forKey: .triggerKey) ?? d.triggerKey
         triggerDelayMs = try c.decodeIfPresent(Int.self, forKey: .triggerDelayMs) ?? d.triggerDelayMs
+        formatCommands = try c.decodeIfPresent(Bool.self, forKey: .formatCommands) ?? d.formatCommands
         promptMode = try c.decodeIfPresent(String.self, forKey: .promptMode) ?? d.promptMode
         promptApps = try c.decodeIfPresent([String].self, forKey: .promptApps) ?? d.promptApps
         lastLanguage = try c.decodeIfPresent(String.self, forKey: .lastLanguage) ?? d.lastLanguage

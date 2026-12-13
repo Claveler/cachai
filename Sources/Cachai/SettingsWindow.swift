@@ -331,6 +331,18 @@ struct SnippetsTab: View {
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            Section {
+                Toggle("Spoken formatting commands", isOn: $model.config.formatCommands)
+                LabeledContent("Paragraph break", value: "“new paragraph”, “nuevo párrafo”, “punto y aparte”")
+                LabeledContent("Line break", value: "“new line”, “nueva línea”, “punto y seguido”")
+            } header: {
+                Text("Formatting by voice")
+            } footer: {
+                Text("Say them between sentences, on their own: \"…that's the plan. New paragraph. Next…\". Inside a sentence (\"a new paragraph in the contract\") they stay as words.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .formStyle(.grouped)
         .onAppear { model.snippets = Snippets.load() }
