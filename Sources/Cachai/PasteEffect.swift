@@ -1,40 +1,73 @@
 import AppKit
-import ApplicationServices
 import QuartzCore
 
-/// "A force from heaven": right after a paste, a column of light drops from the top of the screen
-/// onto the new text, the text glows and a sheen sweeps across it, and a few sparks fly off.
-/// Drawn in a transparent, click-through window over the screen; nothing touches the other app.
+/// The shimmer pass: right after a paste, one pass of light runs through the letters of the new text,
+/// with a hint of Cachai red at its edge. Cachai can't touch another app's text, so it finds the
+/// text in a screenshot of the window (ScreenText), works out which pixels are letters, and draws the
+/// light over those pixels only, in a transparent click-through window.
 enum PasteEffect {
     private static var panel: NSPanel?
     /// Test mode (CACHAI_FX_TEST): log each step to stderr.
     static var debug = false
     private static func log(_ m: String) { if debug { FileHandle.standardError.write(Data("fx: \(m)\n".utf8)) } }
 
-    /// Call just after the paste. Finds the pasted text by screenshotting the app's window and reading
-    /// it (ScreenText), then plays the effect on it. No match, no animation.
+    /// Call just after the paste.
     static func play(pid: pid_t, text: String) {
         guard Store.loadConfig().pasteAnimation,
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { log("off or reduce motion"); return }
         // Give the app a moment to draw the pasted text.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             Task.detached(priority: .userInitiated) {
-                let lines = await ScreenText.windowLines(pid: pid, accurate: false)
-                let found = ScreenText.find(text, in: lines)
-                log(found.map { "match \($0.coverage) at \($0.rect)" } ?? "no match in \(lines.count) lines")
+                guard let snap = await ScreenText.windowSnapshot(pid: pid, accurate: false) else { log("no capture"); return }
+                let found = ScreenText.find(text, in: snap.lines)
+                log(found.map { "match \($0.coverage) at \($0.rect)" } ?? "no match in \(snap.lines.count) lines")
                 guard let match = found, match.coverage >= 0.5 else { return }
-                var r = match.rect.insetBy(dx: -4, dy: -3)
-                // Keep the effect to a readable area: very long pastes get the last ~4 lines.
-                if r.height > 160 { r = NSRect(x: r.minX, y: r.minY, width: r.width, height: 160) }
-                let target = r
-                await MainActor.run { animate(onto: target) }
+                let rect = match.rect.insetBy(dx: -3, dy: -3)
+                let mask = letterMask(of: rect, in: snap)
+                await MainActor.run { animate(onto: rect, mask: mask) }
             }
         }
     }
 
+    // MARK: letters
+
+    /// An alpha mask of the letters in `rect` (Cocoa screen coordinates): pixels that differ from the
+    /// background (the median of the rectangle's edge) are opaque, the background is clear.
+    private static func letterMask(of rect: NSRect, in snap: ScreenText.Snapshot) -> CGImage? {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let sx = CGFloat(snap.image.width) / snap.bounds.width
+        let sy = CGFloat(snap.image.height) / snap.bounds.height
+        let topY = primaryHeight - rect.maxY
+        let crop = CGRect(x: (rect.minX - snap.bounds.minX) * sx, y: (topY - snap.bounds.minY) * sy,
+                          width: rect.width * sx, height: rect.height * sy).integral
+        guard crop.width > 2, crop.height > 2, let cut = snap.image.cropping(to: crop) else { return nil }
+        let w = cut.width, h = cut.height
+        var gray = [UInt8](repeating: 0, count: w * h)
+        guard let gctx = CGContext(data: &gray, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        else { return nil }
+        gctx.draw(cut, in: CGRect(x: 0, y: 0, width: w, height: h))
+        // Background: the median brightness around the edge of the crop.
+        var edge: [UInt8] = []
+        for x in 0..<w { edge.append(gray[x]); edge.append(gray[(h - 1) * w + x]) }
+        for y in 0..<h { edge.append(gray[y * w]); edge.append(gray[y * w + w - 1]) }
+        edge.sort()
+        let bg = Int(edge[edge.count / 2])
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        for i in 0..<(w * h) {
+            let diff = abs(Int(gray[i]) - bg)
+            rgba[i * 4 + 3] = UInt8(max(0, min(255, (diff - 18) * 255 / 70)))
+        }
+        guard let mctx = CGContext(data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                   space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        return mctx.makeImage()
+    }
+
     // MARK: animation
 
-    private static func animate(onto target: NSRect) {
+    private static func animate(onto target: NSRect, mask: CGImage?) {
+        log("animate onto \(target), mask \(mask != nil)")
         guard let screen = NSScreen.screens.first(where: { $0.frame.intersects(target) }) ?? NSScreen.main else { return }
         let panel = self.panel ?? makePanel()
         self.panel = panel
@@ -43,156 +76,51 @@ enum PasteEffect {
         root.sublayers?.forEach { $0.removeFromSuperlayer() }
         panel.orderFrontRegardless()
 
-        // Target in the window's coordinates (layer origin bottom-left, like Cocoa).
-        let t = target.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY).insetBy(dx: -6, dy: -4)
-        let top = screen.frame.height
-        let warm = NSColor(red: 1.0, green: 0.93, blue: 0.86, alpha: 1)
+        let t = target.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
         let red = NSColor(red: 0.92, green: 0.30, blue: 0.24, alpha: 1)
 
+        // The text area, clipped to the letters.
+        let host = CALayer()
+        host.frame = t
+        host.masksToBounds = true
+        if let mask {
+            let m = CALayer()
+            m.frame = host.bounds
+            m.contents = mask
+            m.contentsGravity = .resize
+            host.mask = m
+        }
+        root.addSublayer(host)
+
+        // One band of light, white with a red trailing edge, sweeping left to right.
+        let bandWidth = max(min(t.width * 0.35, 260), 60)
+        let band = CAGradientLayer()
+        band.frame = CGRect(x: -bandWidth, y: 0, width: bandWidth, height: t.height)
+        band.colors = [NSColor.clear.cgColor, red.withAlphaComponent(0.95).cgColor,
+                       NSColor.white.cgColor, NSColor.clear.cgColor]
+        band.locations = [0, 0.38, 0.6, 1]
+        band.startPoint = CGPoint(x: 0, y: 0.5)
+        band.endPoint = CGPoint(x: 1, y: 0.5)
+        band.opacity = mask == nil ? 0.35 : 1   // without a letter mask, keep it faint
+        host.addSublayer(band)
+
+        let duration = min(0.45 + Double(t.width) / 1800, 0.9)   // longer text, slightly longer pass
         CATransaction.begin()
         CATransaction.setCompletionBlock {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 root.sublayers?.forEach { $0.removeFromSuperlayer() }
                 panel.orderOut(nil)
             }
         }
-
-        // 1. The column of light: falls from the top of the screen onto the text, then fades.
-        let column = CAGradientLayer()
-        let columnWidth = max(t.width, 48)
-        column.frame = CGRect(x: t.midX - columnWidth / 2, y: t.maxY, width: columnWidth, height: top - t.maxY)
-        column.colors = [warm.withAlphaComponent(0.42).cgColor, warm.withAlphaComponent(0.10).cgColor,
-                         warm.withAlphaComponent(0).cgColor]
-        column.locations = [0, 0.35, 1]
-        column.startPoint = CGPoint(x: 0.5, y: 0)   // bottom (at the text) is brightest
-        column.endPoint = CGPoint(x: 0.5, y: 1)
-        let feather = CAGradientLayer()             // soft left/right edges
-        feather.frame = column.bounds
-        feather.colors = [NSColor.clear.cgColor, NSColor.white.cgColor, NSColor.white.cgColor, NSColor.clear.cgColor]
-        feather.locations = [0, 0.25, 0.75, 1]
-        feather.startPoint = CGPoint(x: 0, y: 0.5)
-        feather.endPoint = CGPoint(x: 1, y: 0.5)
-        column.mask = feather
-        root.addSublayer(column)
-        column.anchorPoint = CGPoint(x: 0.5, y: 0)
-        column.position = CGPoint(x: t.midX, y: t.maxY)
-        let drop = CABasicAnimation(keyPath: "transform.scale.y")
-        drop.fromValue = 0.0
-        drop.toValue = 1.0
-        drop.duration = 0.22
-        drop.timingFunction = CAMediaTimingFunction(name: .easeIn)
-        column.anchorPoint = CGPoint(x: 0.5, y: 1)   // grow downward from the top of the screen
-        column.position = CGPoint(x: t.midX, y: top)
-        column.add(drop, forKey: "drop")
-        fade(column, from: 1, to: 0, delay: 0.24, duration: 0.5)
-
-        // 2. The landing glow on the text.
-        let glow = CALayer()
-        glow.frame = t
-        glow.cornerRadius = 6
-        glow.backgroundColor = warm.withAlphaComponent(0.20).cgColor
-        glow.borderColor = warm.withAlphaComponent(0.75).cgColor
-        glow.borderWidth = 1
-        glow.shadowColor = red.cgColor
-        glow.shadowRadius = 14
-        glow.shadowOpacity = 0.9
-        glow.shadowOffset = .zero
-        glow.opacity = 0
-        root.addSublayer(glow)
-        let pop = CAKeyframeAnimation(keyPath: "opacity")
-        pop.values = [0, 1, 1, 0]
-        pop.keyTimes = [0, 0.15, 0.45, 1]
-        pop.beginTime = CACurrentMediaTime() + 0.2
-        pop.duration = 0.7
-        glow.add(pop, forKey: "pop")
-        let settle = CABasicAnimation(keyPath: "transform.scale")
-        settle.fromValue = 1.06
-        settle.toValue = 1.0
-        settle.beginTime = pop.beginTime
-        settle.duration = 0.3
-        settle.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        glow.add(settle, forKey: "settle")
-
-        // 3. A sheen sweeping left to right across the text.
-        let sheenHost = CALayer()
-        sheenHost.frame = t
-        sheenHost.cornerRadius = 6
-        sheenHost.masksToBounds = true
-        let sheen = CAGradientLayer()
-        sheen.frame = CGRect(x: -t.width * 0.4, y: 0, width: t.width * 0.4, height: t.height)
-        sheen.colors = [NSColor.clear.cgColor, NSColor.white.withAlphaComponent(0.55).cgColor, NSColor.clear.cgColor]
-        sheen.startPoint = CGPoint(x: 0, y: 0.5)
-        sheen.endPoint = CGPoint(x: 1, y: 0.5)
-        sheenHost.addSublayer(sheen)
-        root.addSublayer(sheenHost)
         let sweep = CABasicAnimation(keyPath: "position.x")
-        sweep.fromValue = -t.width * 0.2
-        sweep.toValue = t.width * 1.2
-        sweep.beginTime = CACurrentMediaTime() + 0.26
-        sweep.duration = 0.45
+        sweep.fromValue = -bandWidth / 2
+        sweep.toValue = t.width + bandWidth / 2
+        sweep.duration = duration
         sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        sweep.fillMode = .both
-        sheen.add(sweep, forKey: "sweep")
-
-        // 4. A few sparks flying up off the text.
-        let sparks = CAEmitterLayer()
-        sparks.emitterPosition = CGPoint(x: t.midX, y: t.midY)
-        sparks.emitterSize = CGSize(width: t.width, height: t.height * 0.6)
-        sparks.emitterShape = .rectangle
-        let cell = CAEmitterCell()
-        cell.contents = sparkImage()
-        cell.birthRate = 0
-        cell.lifetime = 0.8
-        cell.lifetimeRange = 0.3
-        cell.velocity = 70
-        cell.velocityRange = 40
-        cell.emissionLongitude = .pi / 2       // upward
-        cell.emissionRange = .pi / 3
-        cell.yAcceleration = -60
-        cell.scale = 0.5
-        cell.scaleRange = 0.3
-        cell.alphaSpeed = -1.3
-        cell.color = warm.cgColor
-        sparks.emitterCells = [cell]
-        root.addSublayer(sparks)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-            sparks.setValue(min(Float(t.width) * 0.6, 260), forKeyPath: "emitterCells.@0.birthRate")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                sparks.setValue(0, forKeyPath: "emitterCells.@0.birthRate")
-            }
-        }
-
-        // Keeps the transaction (and the window) alive until everything has played.
-        let keepAlive = CABasicAnimation(keyPath: "opacity")
-        keepAlive.fromValue = 1
-        keepAlive.toValue = 1
-        keepAlive.duration = 1.15
-        root.add(keepAlive, forKey: "keepAlive")
+        sweep.fillMode = .forwards
+        sweep.isRemovedOnCompletion = false
+        band.add(sweep, forKey: "sweep")
         CATransaction.commit()
-    }
-
-    private static func fade(_ layer: CALayer, from: Float, to: Float, delay: CFTimeInterval, duration: CFTimeInterval) {
-        let a = CABasicAnimation(keyPath: "opacity")
-        a.fromValue = from
-        a.toValue = to
-        a.beginTime = CACurrentMediaTime() + delay
-        a.duration = duration
-        a.fillMode = .forwards
-        a.isRemovedOnCompletion = false
-        layer.add(a, forKey: "fade")
-    }
-
-    private static func sparkImage() -> CGImage? {
-        let size = 12
-        guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        let colors = [CGColor(gray: 1, alpha: 1), CGColor(gray: 1, alpha: 0)] as CFArray
-        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
-            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 6, y: 6), startRadius: 0,
-                                   endCenter: CGPoint(x: 6, y: 6), endRadius: 6, options: [])
-        }
-        return ctx.makeImage()
     }
 
     private static func makePanel() -> NSPanel {

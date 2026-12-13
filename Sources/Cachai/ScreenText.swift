@@ -22,7 +22,19 @@ enum ScreenText {
 
     /// Reads all text lines in the app's frontmost window.
     static func windowLines(pid: pid_t, accurate: Bool) async -> [Line] {
-        guard let (image, bounds) = await captureWindow(pid: pid) else { return [] }
+        await windowSnapshot(pid: pid, accurate: accurate)?.lines ?? []
+    }
+
+    struct Snapshot {
+        let lines: [Line]
+        let image: CGImage
+        /// Window bounds in screen points, origin top-left.
+        let bounds: CGRect
+    }
+
+    /// The window image and the text read from it.
+    static func windowSnapshot(pid: pid_t, accurate: Bool) async -> Snapshot? {
+        guard let (image, bounds) = await captureWindow(pid: pid) else { return nil }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = accurate ? .accurate : .fast
         request.usesLanguageCorrection = false
@@ -30,10 +42,10 @@ enum ScreenText {
         do {
             try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         } catch {
-            return []
+            return nil
         }
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        return (request.results ?? []).compactMap { obs in
+        let lines: [Line] = (request.results ?? []).compactMap { obs in
             guard let text = obs.topCandidates(1).first?.string else { return nil }
             let b = obs.boundingBox   // normalized, origin bottom-left of the image
             let topLeftY = bounds.minY + (1 - b.maxY) * bounds.height
@@ -42,6 +54,7 @@ enum ScreenText {
                               width: b.width * bounds.width, height: b.height * bounds.height)
             return Line(text: text, rect: rect)
         }
+        return Snapshot(lines: lines, image: image, bounds: bounds)
     }
 
     /// Where the pasted text is on screen, and how it reads now. Lines that share most of their words
