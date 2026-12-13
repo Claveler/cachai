@@ -191,78 +191,83 @@ enum Learning {
     }
 }
 
-/// Watches the text box Cachai just pasted into, and hands the user's final version to Learning.
+/// Watches what the user does with the text Cachai just pasted, by screenshot: every 1.5 s it reads
+/// the app's window (ScreenText), finds the pasted text and notes how it reads now. A reading counts
+/// only once two screenshots in a row agree, so a one-off misread can't teach a wrong fix. When the
+/// user moves on (another app, the text sent or gone, 90 s), the last agreed reading goes to Learning.
 final class EditWatcher {
     static let shared = EditWatcher()
     /// Called on the main thread when an edit taught Cachai something (for the toast).
     var onOutcome: (Learning.Outcome, String) -> Void = { _, _ in }
 
     private var timer: Timer?
-    private var field: AXUIElement?
     private var pid: pid_t = 0
-    private var before = ""
     private var pasted = ""
     private var raw = ""
     private var appName = ""
-    private var latest: String?
     private var started = Date()
     private var awaySince: Date?
+    private var lastReading: String?
+    private var agreed: String?
+    private var misses = 0
+    private var reading = false
 
-    /// `before`: the whole box before the paste.
     func watch(app: NSRunningApplication?, before: String, raw: String, pasted: String) {
         finish()
-        guard Store.loadConfig().learnFromEdits, let app, AXIsProcessTrusted() else { return }
+        guard Store.loadConfig().learnFromEdits, let app else { return }
         pid = app.processIdentifier
         appName = app.localizedName ?? "app"
-        self.before = before
         self.raw = raw
         self.pasted = pasted
-        latest = nil
         started = Date()
         awaySince = nil
-        // Give the paste a moment to land, then remember which box it went into.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self else { return }
-            self.field = Self.focusedField(pid: self.pid)
-            guard self.field != nil else { return }
-            self.timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in self?.poll() }
-        }
+        lastReading = nil
+        agreed = nil
+        misses = 0
+        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.tick() }
     }
 
-    private func poll() {
-        guard let field else { return finish() }
-        let focusedHere = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-            && Self.focusedField(pid: pid).map { CFEqual($0, field) } == true
-        if !focusedHere {
+    private func tick() {
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
             if awaySince == nil { awaySince = Date() }
             if Date().timeIntervalSince(awaySince!) > 2 { return finish() }
-        } else {
-            awaySince = nil
+            return
         }
+        awaySince = nil
         if Date().timeIntervalSince(started) > 90 { return finish() }
-        guard let value = Self.value(of: field) else { return }
-        // The user's part = the box now, minus what was there before the paste (common prefix/suffix).
-        let region = Self.inserted(before: before, now: value)
-        if region.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // Box emptied or back to how it was: the message was sent (or deleted). Use the last version seen.
-            return finish()
+        guard !reading else { return }
+        reading = true
+        let pid = self.pid, pasted = self.pasted
+        Task.detached(priority: .utility) { [weak self] in
+            let lines = await ScreenText.windowLines(pid: pid, accurate: true)
+            let match = ScreenText.find(pasted, in: lines)
+            await MainActor.run {
+                guard let self else { return }
+                self.reading = false
+                guard self.timer != nil else { return }
+                guard let match, match.coverage >= 0.4 else {
+                    // Gone from the screen (sent, cleared, scrolled away): stop with what we have.
+                    self.misses += 1
+                    if self.misses >= 2 { self.finish() }
+                    return
+                }
+                self.misses = 0
+                if match.text == self.lastReading { self.agreed = match.text }
+                self.lastReading = match.text
+            }
         }
-        latest = region
     }
 
     private func finish() {
         timer?.invalidate()
         timer = nil
-        if let latest {
-            let final = latest.trimmingCharacters(in: .whitespacesAndNewlines)
-            let pastedTrim = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-            if final != pastedTrim {
-                let outcome = Learning.record(app: appName, raw: raw, pasted: pastedTrim, final: final)
-                if !outcome.isEmpty { onOutcome(outcome, final) }
-            }
+        guard let final = agreed?.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        agreed = nil
+        let pastedTrim = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ScreenText.words(final) != ScreenText.words(pastedTrim) {
+            let outcome = Learning.record(app: appName, raw: raw, pasted: pastedTrim, final: final)
+            if !outcome.isEmpty { onOutcome(outcome, final) }
         }
-        latest = nil
-        field = nil
     }
 
     static func focusedField(pid: pid_t) -> AXUIElement? {

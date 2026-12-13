@@ -8,72 +8,23 @@ import QuartzCore
 enum PasteEffect {
     private static var panel: NSPanel?
 
-    /// Call just after the paste. `length` is the pasted text's length in UTF-16 units.
-    static func play(pid: pid_t, length: Int) {
+    /// Call just after the paste. Finds the pasted text by screenshotting the app's window and reading
+    /// it (ScreenText), then plays the effect on it. No match, no animation.
+    static func play(pid: pid_t, text: String) {
         guard Store.loadConfig().pasteAnimation,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        // Give the app a moment to insert the text and move its caret.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-            guard let target = insertedTextRect(pid: pid, length: length) else { return }
-            animate(onto: target)
-        }
-    }
-
-    // MARK: where the text landed
-
-    private static let terminals: Set<String> = [
-        "com.cmuxterm.app", "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
-        "dev.warp.Warp-Stable", "net.kovidgoyal.kitty", "io.alacritty",
-    ]
-
-    /// The pasted text's rectangle in Cocoa screen coordinates (origin bottom-left), from Accessibility.
-    private static func insertedTextRect(pid: pid_t, length: Int) -> NSRect? {
-        guard AXIsProcessTrusted(), let field = EditWatcher.focusedField(pid: pid) else { return nil }
-        var rect: CGRect?
-        // Best: the bounds of the inserted range, just before the caret.
-        var rangeValue: CFTypeRef?
-        if AXUIElementCopyAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, &rangeValue) == .success,
-           let rv = rangeValue, CFGetTypeID(rv) == AXValueGetTypeID() {
-            var caret = CFRange()
-            if AXValueGetValue(rv as! AXValue, .cfRange, &caret) {
-                var inserted = CFRange(location: max(0, caret.location - length), length: min(length, caret.location))
-                if let axRange = AXValueCreate(.cfRange, &inserted) {
-                    var boundsValue: CFTypeRef?
-                    if AXUIElementCopyParameterizedAttributeValue(field, kAXBoundsForRangeParameterizedAttribute as CFString,
-                                                                  axRange, &boundsValue) == .success,
-                       let bv = boundsValue, CFGetTypeID(bv) == AXValueGetTypeID() {
-                        var r = CGRect.zero
-                        if AXValueGetValue(bv as! AXValue, .cgRect, &r), r.width > 2, r.height > 2 { rect = r }
-                    }
-                }
+        // Give the app a moment to draw the pasted text.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            Task.detached(priority: .userInitiated) {
+                let lines = await ScreenText.windowLines(pid: pid, accurate: false)
+                guard let match = ScreenText.find(text, in: lines), match.coverage >= 0.5 else { return }
+                var r = match.rect.insetBy(dx: -4, dy: -3)
+                // Keep the effect to a readable area: very long pastes get the last ~4 lines.
+                if r.height > 160 { r = NSRect(x: r.minX, y: r.minY, width: r.width, height: 160) }
+                let target = r
+                await MainActor.run { animate(onto: target) }
             }
         }
-        // Fallback: the text box itself, if it's a sensible size (not a whole document). Terminals
-        // report their whole pane and no caret position, but typing happens at the bottom of the pane:
-        // aim at a band there.
-        if rect == nil {
-            let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            var posValue: CFTypeRef?, sizeValue: CFTypeRef?
-            var pos = CGPoint.zero, size = CGSize.zero
-            if AXUIElementCopyAttributeValue(field, kAXPositionAttribute as CFString, &posValue) == .success,
-               AXUIElementCopyAttributeValue(field, kAXSizeAttribute as CFString, &sizeValue) == .success,
-               let p = posValue, let s = sizeValue,
-               AXValueGetValue(p as! AXValue, .cgPoint, &pos), AXValueGetValue(s as! AXValue, .cgSize, &size),
-               size.width > 10, size.height > 8 {
-                if size.height < 220 {
-                    rect = CGRect(origin: pos, size: size)
-                } else if terminals.contains(bundleID) {
-                    rect = CGRect(x: pos.x + 12, y: pos.y + size.height - 130, width: size.width - 24, height: 110)
-                }
-            }
-        }
-        guard var r = rect else { return nil }
-        // Keep the effect to a readable area: very long pastes get the last ~3 lines' worth.
-        if r.height > 160 { r = CGRect(x: r.minX, y: r.maxY - 160, width: r.width, height: 160) }
-        if r.width > 1400 { r.size.width = 1400 }
-        // Accessibility uses a top-left origin on the primary screen; Cocoa uses bottom-left.
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        return NSRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height)
     }
 
     // MARK: animation

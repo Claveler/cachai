@@ -406,7 +406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if !text.isEmpty {
                     Paster.paste(text, into: ctxAtStart.app)
                     if let pid = ctxAtStart.app?.processIdentifier {
-                        PasteEffect.play(pid: pid, length: text.utf16.count)
+                        PasteEffect.play(pid: pid, text: text)
                     }
                     EditWatcher.shared.watch(app: ctxAtStart.app, before: ctxAtStart.fieldTextFull ?? "",
                                              raw: heard, pasted: text)
@@ -641,6 +641,29 @@ extension NSMenu {
         item.isEnabled = false
         addItem(item)
     }
+}
+
+// Test: CACHAI_FIND_TEST="text" CACHAI_FIND_APP="cmux" screenshots that app's window, finds the text,
+// prints where and how long it took (read-only), and exits.
+if let needle = ProcessInfo.processInfo.environment["CACHAI_FIND_TEST"],
+   let appName = ProcessInfo.processInfo.environment["CACHAI_FIND_APP"],
+   let target = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == appName }) {
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+        for accurate in [false, true] {
+            let t0 = Date()
+            let lines = await ScreenText.windowLines(pid: target.processIdentifier, accurate: accurate)
+            let match = ScreenText.find(needle, in: lines)
+            if ProcessInfo.processInfo.environment["CACHAI_FIND_DUMP"] == "1" {
+                for l in lines.suffix(25) { print("   [\(Int(l.rect.minY))] \(l.text)") }
+            }
+            print(String(format: "%@ %.2fs, %d lines read -> ", accurate ? "accurate" : "fast", Date().timeIntervalSince(t0), lines.count)
+                  + (match.map { "found at \(Int($0.rect.minX)),\(Int($0.rect.minY)) \(Int($0.rect.width))x\(Int($0.rect.height)), coverage \(String(format: "%.2f", $0.coverage)): \"\($0.text)\"" } ?? "not found"))
+        }
+        done.signal()
+    }
+    done.wait()
+    exit(0)
 }
 
 // Test: CACHAI_CLEANUP_TEST=/cases.tsv (app<TAB>lang<TAB>transcript per line, optional
