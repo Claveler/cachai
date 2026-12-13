@@ -21,7 +21,7 @@ final class GlobeKey {
     private var holding = false
     private var pending: DispatchWorkItem?
     /// How long Fn must be held alone before recording starts.
-    private let holdDelay: TimeInterval = 0.18
+    var holdDelay: TimeInterval = 0.18
 
     func install() {
         let flags: (NSEvent) -> Void = { [weak self] in self?.flagsChanged($0) }

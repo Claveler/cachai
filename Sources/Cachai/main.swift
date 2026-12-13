@@ -70,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastLanguage = config.lastLanguage == "es" ? .spanish : .english
         globe.enabled = config.useGlobeKey
         globe.keyCode = config.triggerKeyCode
+        globe.holdDelay = Double(config.triggerDelayMs) / 1000
         globe.onCombo = { [weak self] in
             guard let self, case .recording(_, .hold) = self.state else { return }
             self.cancel()   // silently: no toast, the user was typing (⌥N for ñ)
@@ -155,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         globe.enabled = new.useGlobeKey
         globe.keyCode = new.triggerKeyCode
+        globe.holdDelay = Double(new.triggerDelayMs) / 1000
         if old.showInDock != new.showInDock {
             NSApp.setActivationPolicy(new.showInDock ? .regular : .accessory)
             if !new.showInDock { SettingsWindow.show(tab: .general) }   // keep the window in front

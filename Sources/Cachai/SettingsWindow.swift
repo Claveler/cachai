@@ -114,6 +114,18 @@ struct GeneralTab: View {
                     Text("Right ⌘ Command").tag("rightCommand")
                 }
                 .disabled(!model.config.useGlobeKey)
+                LabeledContent("Hold before listening") {
+                    HStack {
+                        Slider(value: Binding(get: { Double(model.config.triggerDelayMs) },
+                                              set: { model.config.triggerDelayMs = Int(($0 / 10).rounded() * 10) }),
+                               in: 60...400)
+                            .frame(width: 180)
+                        Text("\(model.config.triggerDelayMs) ms").monospacedDigit().frame(width: 56, alignment: .trailing)
+                    }
+                }
+                .disabled(!model.config.useGlobeKey)
+                Text("Shorter starts sooner; longer keeps quick ⌥ combos (ñ, é) from ever starting a dictation. A tap always works.")
+                    .font(.callout).foregroundStyle(.secondary)
                 Text(model.config.triggerKey == "globe"
                      ? "Set System Settings › Keyboard › \"Press 🌐 key to\" to Do Nothing."
                      : "Using the key with another one (⌥N for ñ, ⌘C) types as usual; Cachai stays out of the way.")

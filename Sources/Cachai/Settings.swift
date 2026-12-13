@@ -61,6 +61,8 @@ struct Config: Codable {
     var useGlobeKey = true
     /// "rightOption", "globe" or "rightCommand".
     var triggerKey = "rightOption"
+    /// How long the trigger key must be held alone before listening starts, in milliseconds.
+    var triggerDelayMs = 180
     var lastLanguage = "en"
     /// Apple's voice processing (as in FaceTime): echo cancellation and background-noise suppression;
     /// also makes macOS offer Mic Mode (Voice Isolation) for Cachai.
@@ -94,6 +96,7 @@ struct Config: Codable {
         learnFromEdits = try c.decodeIfPresent(Bool.self, forKey: .learnFromEdits) ?? d.learnFromEdits
         useGlobeKey = try c.decodeIfPresent(Bool.self, forKey: .useGlobeKey) ?? d.useGlobeKey
         triggerKey = try c.decodeIfPresent(String.self, forKey: .triggerKey) ?? d.triggerKey
+        triggerDelayMs = try c.decodeIfPresent(Int.self, forKey: .triggerDelayMs) ?? d.triggerDelayMs
         lastLanguage = try c.decodeIfPresent(String.self, forKey: .lastLanguage) ?? d.lastLanguage
         reduceNoise = try c.decodeIfPresent(Bool.self, forKey: .reduceNoise) ?? d.reduceNoise
         inputDeviceUID = try c.decodeIfPresent(String.self, forKey: .inputDeviceUID) ?? d.inputDeviceUID
