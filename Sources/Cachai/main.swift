@@ -134,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             CGRequestScreenCaptureAccess()
         }
         Cleanup.warmUp(config: config)
+        ScreenText.warmUp()
         ModelDownloader.shared.onStatus = { _ in SettingsWindow.model.downloadLabel = ModelDownloader.shared.label }
         ModelDownloader.shared.ensure(config: config)
         // After sleep (closed lid, plane), pick a cut-off download back up.
