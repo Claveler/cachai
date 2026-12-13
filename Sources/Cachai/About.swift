@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import SwiftUI
 
 /// "About Cachai", in the style of Raycast's: icon, name, version, maker, copyright.
@@ -12,9 +13,10 @@ struct AboutView: View {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
                 .frame(width: 104, height: 104)
-            Text("Cachai")
-                .font(.system(size: 20, weight: .bold))
-                .padding(.top, 10)
+            Text("cachai")
+                .font(AboutWindow.wordmarkFont)
+                .padding(.top, 12)
+                .accessibilityLabel("Cachai")
             Text("Version \(version) (\(build))")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
@@ -42,6 +44,15 @@ struct AboutView: View {
 
 enum AboutWindow {
     private static var window: NSWindow?
+
+    /// The wordmark typeface: Zen Dots (SIL Open Font License), bundled with the app.
+    static let wordmarkFont: Font = {
+        if let url = Bundle.main.url(forResource: "ZenDots-Regular", withExtension: "ttf") {
+            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            return .custom("Zen Dots", size: 24)
+        }
+        return .system(size: 20, weight: .bold)
+    }()
 
     /// The Clavel wordmark (without INDUSTRIAL), shipped as an SVG in the app bundle.
     static let clavelLogo: NSImage? = {
