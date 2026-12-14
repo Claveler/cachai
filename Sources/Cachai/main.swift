@@ -128,6 +128,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try? self.recorder.warmUp(config: self.config)
         }
         LivePreview.requestPermission()
+        // Live words' models for both languages (newer engine): downloaded once, in the background.
+        LivePreview.prepare(.english)
+        LivePreview.prepare(.spanish)
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
         if config.cleanupEnabled && config.sendScreenshot && !CGPreflightScreenCaptureAccess() {
@@ -714,6 +717,28 @@ if ProcessInfo.processInfo.environment["CACHAI_MENU_TEST"] == "1" {
     DispatchQueue.main.async { overlay.show(language: .english) }
     DispatchQueue.main.asyncAfter(deadline: .now() + 4) { exit(0) }
     NSApp.run()
+}
+
+// Test: CACHAI_LIVE_TEST=<audio file> CACHAI_LIVE_LANG=es feeds a recording through the live words
+// and prints what they showed.
+if let path = ProcessInfo.processInfo.environment["CACHAI_LIVE_TEST"] {
+    let lang: Language = ProcessInfo.processInfo.environment["CACHAI_LIVE_LANG"] == "es" ? .spanish : .english
+    let preview = LivePreview()
+    var last = ""
+    preview.onText = { last = $0 }
+    print("note:", preview.start(language: lang, hints: []) ?? "none")
+    let file = try! AVAudioFile(forReading: URL(fileURLWithPath: path))
+    DispatchQueue.global().async {
+        while true {
+            guard let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4800),
+                  (try? file.read(into: buf)) != nil, buf.frameLength > 0 else { break }
+            preview.append(buf)
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        Thread.sleep(forTimeInterval: 2)
+        DispatchQueue.main.async { print("live words:", last); preview.stop(); exit(0) }
+    }
+    RunLoop.main.run()
 }
 
 // Test: CACHAI_FORMAT_TEST="text" prints the text after spoken formatting commands, and exits.
