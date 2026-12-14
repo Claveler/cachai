@@ -72,7 +72,8 @@ final class WhisperServer {
             case .stopped: return nil
             }
         }
-        proc?.terminate()
+        guard let proc else { return }   // nothing of ours running: keep the file, it may name a leftover
+        proc.terminate()
         try? FileManager.default.removeItem(at: pidFile)
     }
 
