@@ -745,6 +745,26 @@ if let t = ProcessInfo.processInfo.environment["CACHAI_REC_TEST"], let seconds =
     exit(0)
 }
 
+// Test: CACHAI_WATCH_TEST="pasted text" CACHAI_FIND_APP="cmux" runs the edit watcher on that app for
+// up to 20 s as if the text had just been pasted, printing the toast's fixes (saved like a real edit).
+if let pasted = ProcessInfo.processInfo.environment["CACHAI_WATCH_TEST"],
+   let appName = ProcessInfo.processInfo.environment["CACHAI_FIND_APP"],
+   let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == appName }) {
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    EditWatcher.shared.onOutcome = { outcome, final in
+        print("toast: " + (outcome.noticed + outcome.learned).map { "\($0.wrong) → \($0.right)" }.joined(separator: "; ")
+              + " (final: \(final))")
+        exit(0)
+    }
+    EditWatcher.shared.watch(app: app, before: "", raw: pasted, pasted: pasted)
+    if let t = ProcessInfo.processInfo.environment["CACHAI_WATCH_SEND"], let after = Double(t) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + after) { EditWatcher.shared.simulateSend() }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 20) { print("no toast in 20 s"); exit(0) }
+    NSApplication.shared.run()
+}
+
 // Test: CACHAI_LEARN_TEST="pasted|final" prints the fixes that edit would teach (nothing saved), and exits.
 if let t = ProcessInfo.processInfo.environment["CACHAI_LEARN_TEST"] {
     let parts = t.components(separatedBy: "|")

@@ -298,132 +298,167 @@ final class EditWatcher {
     /// Called on the main thread when an edit taught Cachai something (for the toast).
     var onOutcome: (Learning.Outcome, String) -> Void = { _, _ in }
 
-    private var timer: Timer?
-    private var pid: pid_t = 0
-    private var pasted = ""
-    private var raw = ""
-    private var appName = ""
-    private var started = Date()
-    private var awaySince: Date?
-    private var lastReading: String?
-    private var agreed: String?
-    private var misses = 0
-    /// Readings in a row that agree and differ from the paste: the edit is done at 3 (about 4.5 s).
-    private var settled = 0
-    private var reading = false
-    /// Listens for Return in the watched app: the message was sent, so the edit is final.
-    private var keyMonitor: Any?
+    /// One watch, from the paste until Cachai decides. Every screen read and key press checks that
+    /// its watch is still the current one, so nothing from an earlier dictation reaches a later one.
+    private final class Watch {
+        let pid: pid_t
+        let appName: String
+        let raw: String
+        let pasted: String
+        let started = Date()
+        var timer: Timer?
+        var keyMonitor: Any?
+        var phase = Phase.watching(Readings())
+
+        enum Phase {
+            /// Reading the window every 1.5 s.
+            case watching(Readings)
+            /// Return was pressed: one last read, then decide.
+            case sending(agreed: String?)
+        }
+        struct Readings {
+            /// The previous read, and the last one two reads in a row agreed on.
+            var last: String?
+            var agreed: String?
+            /// Reads in a row that didn't find the text (2 = it's gone).
+            var misses = 0
+            /// Agreeing reads in a row that differ from the paste (3 = the edit is done, about 4.5 s).
+            var settled = 0
+            /// When the user left the app (back within 2 s doesn't count).
+            var awaySince: Date?
+            /// A read is in flight.
+            var reading = false
+        }
+
+        init(pid: pid_t, appName: String, raw: String, pasted: String) {
+            self.pid = pid; self.appName = appName; self.raw = raw; self.pasted = pasted
+        }
+
+        var agreed: String? {
+            switch phase {
+            case .watching(let r): r.agreed
+            case .sending(let agreed): agreed
+            }
+        }
+
+        func stop() {
+            timer?.invalidate()
+            timer = nil
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            keyMonitor = nil
+        }
+    }
+    private var current: Watch?
 
     func watch(app: NSRunningApplication?, before: String, raw: String, pasted: String) {
-        finish()
+        if let current { finish(current, "a new dictation") }
         guard Store.loadConfig().learnFromEdits, let app else { return }
-        pid = app.processIdentifier
-        appName = app.localizedName ?? "app"
-        self.raw = raw
-        self.pasted = pasted
-        started = Date()
-        awaySince = nil
-        lastReading = nil
-        agreed = nil
-        misses = 0
-        settled = 0
-        Learning.log("\(appName): watching \"\(pasted.prefix(60))\"")
+        let w = Watch(pid: app.processIdentifier, appName: app.localizedName ?? "app", raw: raw, pasted: pasted)
+        current = w
+        Learning.log("\(w.appName): watching \"\(pasted.prefix(60))\"")
         // Return (or ⌘Return) in that app sends the message: decide right away. ⇧Return is a new line.
         // Only key codes are looked at, only while this watch lasts, and nothing is recorded.
-        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.keyCode == 36 || event.keyCode == 76,
+        w.keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self, weak w] event in
+            guard let self, let w, event.keyCode == 36 || event.keyCode == 76,
                   !event.modifierFlags.contains(.shift),
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == self.pid else { return }
-            self.sent()
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == w.pid else { return }
+            self.sent(w)
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.tick() }
+        w.timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self, weak w] _ in
+            guard let self, let w else { return }
+            self.tick(w)
+        }
     }
 
-    private func tick() {
-        if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
-            if awaySince == nil { awaySince = Date() }
-            if Date().timeIntervalSince(awaySince!) > 2 { Learning.log("\(appName): left the app"); return finish() }
+    private func tick(_ w: Watch) {
+        guard current === w, case .watching(var r) = w.phase else { return }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != w.pid {
+            let since = r.awaySince ?? Date()
+            r.awaySince = since
+            w.phase = .watching(r)
+            if Date().timeIntervalSince(since) > 2 { finish(w, "left the app") }
             return
         }
-        awaySince = nil
-        if Date().timeIntervalSince(started) > 90 { Learning.log("\(appName): 90 s up"); return finish() }
-        guard !reading else { return }
-        reading = true
-        let pid = self.pid, pasted = self.pasted
+        r.awaySince = nil
+        if Date().timeIntervalSince(w.started) > 90 { w.phase = .watching(r); return finish(w, "90 s up") }
+        guard !r.reading else { w.phase = .watching(r); return }
+        r.reading = true
+        w.phase = .watching(r)
+        let pid = w.pid, pasted = w.pasted
         Task.detached(priority: .utility) { [weak self] in
             let lines = await ScreenText.windowLines(pid: pid, accurate: true)
             let match = ScreenText.find(pasted, in: lines)
-            await MainActor.run {
-                guard let self else { return }
-                self.reading = false
-                guard self.timer != nil else { return }
-                guard let match, match.coverage >= 0.4 else {
-                    // Gone from the screen (sent, cleared, scrolled away): stop with what we have.
-                    self.misses += 1
-                    Learning.log("\(self.appName): not found (best \(String(format: "%.2f", match?.coverage ?? 0)), \(lines.count) lines)")
-                    if self.misses >= 2 { self.finish() }
-                    return
-                }
-                self.misses = 0
-                Learning.log("\(self.appName): read \(String(format: "%.2f", match.coverage)) \"\(match.text.prefix(80))\"")
-                if match.text == self.lastReading {
-                    self.agreed = match.text
-                    // Edited and left alone for a few seconds: decide now, while the user is still
-                    // here, instead of when they leave the app (a terminal keeps the text on screen).
-                    if Learning.sameWords(match.text, self.pasted) { self.settled = 0 } else { self.settled += 1 }
-                    if self.settled >= 3 { Learning.log("\(self.appName): edit settled"); self.finish(); return }
-                } else {
-                    self.settled = 0
-                }
-                self.lastReading = match.text
-            }
+            await MainActor.run { self?.read(match, lines: lines.count, for: w) }
         }
     }
 
+    private func read(_ match: ScreenText.Match?, lines: Int, for w: Watch) {
+        guard current === w, case .watching(var r) = w.phase else { return }
+        r.reading = false
+        defer { if current === w, case .watching = w.phase { w.phase = .watching(r) } }
+        guard let match, match.coverage >= 0.4 else {
+            // Gone from the screen (sent, cleared, scrolled away): stop with what we have.
+            r.misses += 1
+            Learning.log("\(w.appName): not found (best \(String(format: "%.2f", match?.coverage ?? 0)), \(lines) lines)")
+            if r.misses >= 2 { w.phase = .watching(r); finish(w, "text gone") }
+            return
+        }
+        r.misses = 0
+        Learning.log("\(w.appName): read \(String(format: "%.2f", match.coverage)) \"\(match.text.prefix(80))\"")
+        if match.text == r.last {
+            r.agreed = match.text
+            // Edited and left alone for a few seconds: decide now, while the user is still here,
+            // instead of when they leave the app (a terminal keeps the text on screen).
+            r.settled = Learning.sameWords(match.text, w.pasted) ? 0 : r.settled + 1
+        } else {
+            r.settled = 0
+        }
+        r.last = match.text
+        if r.settled >= 3 { w.phase = .watching(r); finish(w, "edit settled") }
+    }
+
+    /// Test hook (CACHAI_WATCH_TEST with CACHAI_WATCH_SEND=seconds): as if Return were pressed now.
+    func simulateSend() { if let current { sent(current) } }
+
     /// The user pressed Return: read the text once more (it may have moved, into the chat or the
     /// terminal's history, but it is still on screen), take that as the final version and decide.
-    private func sent() {
-        guard timer != nil else { return }
-        timer?.invalidate()
-        timer = nil
-        removeKeyMonitor()
-        Learning.log("\(appName): sent")
-        let pid = self.pid, pasted = self.pasted
+    private func sent(_ w: Watch) {
+        guard current === w, case .watching = w.phase else { return }
+        w.phase = .sending(agreed: w.agreed)
+        w.stop()
+        Learning.log("\(w.appName): sent")
+        let pid = w.pid, pasted = w.pasted
         Task.detached(priority: .userInitiated) { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             let lines = await ScreenText.windowLines(pid: pid, accurate: true)
             let match = ScreenText.find(pasted, in: lines)
             await MainActor.run {
-                guard let self else { return }
+                guard let self, self.current === w else { return }
                 if let match, match.coverage >= 0.4 {
-                    Learning.log("\(self.appName): read after send \(String(format: "%.2f", match.coverage)) \"\(match.text.prefix(80))\"")
-                    self.agreed = match.text
+                    Learning.log("\(w.appName): read after send \(String(format: "%.2f", match.coverage)) \"\(match.text.prefix(80))\"")
+                    w.phase = .sending(agreed: match.text)
                 }
-                self.finish()
+                self.finish(w, "after send")
             }
         }
     }
 
-    private func removeKeyMonitor() {
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-        keyMonitor = nil
-    }
-
-    private func finish() {
-        timer?.invalidate()
-        timer = nil
-        removeKeyMonitor()
-        guard let final = agreed?.trimmingCharacters(in: .whitespacesAndNewlines) else {
-            Learning.log("\(appName): stopped without a steady reading")
+    /// Ends the watch and learns from the last agreed reading, if the user changed the text.
+    private func finish(_ w: Watch, _ why: String) {
+        guard current === w else { return }
+        current = nil
+        w.stop()
+        Learning.log("\(w.appName): done (\(why))")
+        guard let final = w.agreed?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            Learning.log("\(w.appName): no steady reading")
             return
         }
-        agreed = nil
-        let pastedTrim = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-        if Learning.sameWords(final, pastedTrim) {
-            Learning.log("\(appName): no edit")
+        let pasted = w.pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Learning.sameWords(final, pasted) {
+            Learning.log("\(w.appName): no edit")
         } else {
-            let outcome = Learning.record(app: appName, raw: raw, pasted: pastedTrim, final: final)
-            Learning.log("\(appName): edit \"\(final.prefix(80))\" → " + (outcome.isEmpty ? "nothing to learn" :
+            let outcome = Learning.record(app: w.appName, raw: w.raw, pasted: pasted, final: final)
+            Learning.log("\(w.appName): edit \"\(final.prefix(80))\" → " + (outcome.isEmpty ? "nothing to learn" :
                 (outcome.noticed + outcome.learned).map { "\($0.wrong) → \($0.right)" }.joined(separator: "; ")))
             if !outcome.isEmpty { onOutcome(outcome, final) }
         }
