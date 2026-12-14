@@ -42,22 +42,8 @@ enum Cleanup {
         var request = URLRequest(url: endpoint, timeoutInterval: 30)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        let parts = userContent(raw: raw, language: language, context: context)
-        let text = parts.compactMap { $0["text"] as? String }.joined()
-        var user: [String: Any] = ["role": "user", "content": text]
-        if let jpeg = context.screenshotJPEG { user["images"] = [jpeg.base64EncodedString()] }
-        let body: [String: Any] = [
-            "model": config.ollamaModel,
-            "stream": false,
-            "think": false,
-            "keep_alive": "2h",
-            "options": ["temperature": 0.2, "num_ctx": 8192],
-            "messages": [
-                ["role": "system", "content": systemFor(context: context, glossary: glossary, language: language)],
-                user,
-            ],
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try JSONSerialization.data(withJSONObject:
+            localBody(raw: raw, language: language, context: context, glossary: glossary, config: config))
         let data: Data, response: URLResponse
         do {
             (data, response) = try await URLSession.shared.data(for: request)
@@ -76,6 +62,43 @@ enum Cleanup {
         // Some models still wrap reasoning in <think> tags; drop it.
         if let end = content.range(of: "</think>") { content = String(content[end.upperBound...]) }
         return content.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The request for the local model. The transcript is the very last thing in it, so everything
+    /// before it (instructions, glossary, screenshot) can be read ahead by `prefill`.
+    private static func localBody(raw: String, language: Language, context: TargetContext, glossary: Glossary,
+                                  config: Config, maxTokens: Int? = nil) -> [String: Any] {
+        let parts = userContent(raw: raw, language: language, context: context)
+        let text = parts.compactMap { $0["text"] as? String }.joined()
+        var user: [String: Any] = ["role": "user", "content": text]
+        if let jpeg = context.screenshotJPEG { user["images"] = [jpeg.base64EncodedString()] }
+        var options: [String: Any] = ["temperature": 0.2, "num_ctx": 8192]   // same as the real request, or the model reloads
+        if let maxTokens { options["num_predict"] = maxTokens }
+        return [
+            "model": config.ollamaModel,
+            "stream": false,
+            "think": false,
+            "keep_alive": "2h",
+            "options": options,
+            "messages": [
+                ["role": "system", "content": systemFor(context: context, glossary: glossary, language: language)],
+                user,
+            ],
+        ]
+    }
+
+    /// Sent while the user is still talking: the local model reads the instructions and the
+    /// screenshot (about 2,000 tokens, ~1 s) now and keeps them, so after the recording it only
+    /// reads the transcript. Cleanup after the user stops goes from ~1.4 s to ~0.3 s.
+    static func prefill(language: Language, context: TargetContext, glossary: Glossary, config: Config) {
+        guard config.cleanupEnabled, config.cleanupProvider == .ollama,
+              let url = URL(string: config.ollamaURL + "/api/chat") else { return }
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject:
+            localBody(raw: "", language: language, context: context, glossary: glossary, config: config, maxTokens: 1))
+        URLSession.shared.dataTask(with: request).resume()
     }
 
     /// Loads the local model into memory ahead of the first dictation, so that one isn't slow.

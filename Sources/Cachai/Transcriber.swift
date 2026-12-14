@@ -16,6 +16,12 @@ enum Transcriber {
         guard FileManager.default.fileExists(atPath: config.whisperModel) else {
             throw err("Whisper model not found at \(config.whisperModel)")
         }
+        // The loaded model, if the server is up: about 0.3 s instead of 1.6 s.
+        if let text = try? WhisperServer.shared.transcribe(wav: wav, language: language, hint: hint,
+                                                           model: config.whisperModel) {
+            return tidy(text)
+        }
+        WhisperServer.shared.start(config: config)   // down or crashed: back for the next dictation
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: config.whisperCLI)
         proc.arguments = [
@@ -38,7 +44,12 @@ enum Transcriber {
             let msg = String(data: errData, encoding: .utf8)?.split(separator: "\n").last.map(String.init) ?? ""
             throw err("Whisper failed (\(proc.terminationStatus)): \(msg)")
         }
-        let text = (String(data: data, encoding: .utf8) ?? "")
+        return tidy(String(data: data, encoding: .utf8) ?? "")
+    }
+
+    /// One line of text, without what Whisper invents on silence.
+    private static func tidy(_ output: String) -> String {
+        let text = output
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }

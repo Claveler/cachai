@@ -152,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             CGRequestScreenCaptureAccess()
         }
         Cleanup.warmUp(config: config)
+        WhisperServer.shared.start(config: config)
         ScreenText.warmUp()
         ModelDownloader.shared.onStatus = { _ in SettingsWindow.model.downloadLabel = ModelDownloader.shared.label }
         ModelDownloader.shared.ensure(config: config)
@@ -172,6 +173,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // First run, or a permission was lost (e.g. after a rename): show what's missing.
         let missing = !AVPermission.mic || !AXIsProcessTrusted() || !LivePreview.authorized
         if missing { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { SettingsWindow.show(tab: .permissions) } }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        WhisperServer.shared.stop()
     }
 
     private func registerShortcuts() {
@@ -321,8 +326,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let screenshot = config.cleanupEnabled && config.sendScreenshot
             ? Task { await TargetContext.screenshot(of: app) } : nil
         state = .recording(Recording(language: language, mode: mode, context: ctx, screenshot: screenshot))
+        prefillCleanup()
         if config.playSounds { NSSound(named: "Tink")?.play() }
         Timing.mark("ready")
+    }
+
+    /// Lets the cleanup model read the instructions and screenshot while the user talks (once the
+    /// screenshot is in). The request at the end must start the same way, so it uses the same context.
+    private func prefillCleanup() {
+        guard case .recording(let r) = state else { return }
+        let config = self.config, language = r.language, shot = r.screenshot
+        var ctx = r.context
+        Task.detached(priority: .utility) {
+            ctx.screenshotJPEG = await shot?.value
+            Cleanup.prefill(language: language, context: ctx, glossary: Glossary.load(), config: config)
+        }
     }
 
     /// Side effects that belong to a state, applied on the way in and out of it.
@@ -389,6 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlay.model.language = language
         preview.stop()
         startPreview(language)
+        prefillCleanup()
     }
 
     @objc private func statusClickedWhileRecording() {
@@ -895,6 +914,47 @@ if let cases = ProcessInfo.processInfo.environment["CACHAI_CLEANUP_TEST"] {
                 print("ERR | " + f[2] + " -> " + error.localizedDescription)
             }
         }
+        done.signal()
+    }
+    done.wait()
+    exit(0)
+}
+
+// Test: CACHAI_SPEED_TEST=/recording.wav (optional CACHAI_TEST_SHOT=/screenshot.jpg) times the
+// steps after a dictation ends, the old way and the new way, with the real prompts. Exits.
+if let wavPath = ProcessInfo.processInfo.environment["CACHAI_SPEED_TEST"] {
+    let config = Store.loadConfig()
+    let glossary = Glossary.load()
+    let shot = ProcessInfo.processInfo.environment["CACHAI_TEST_SHOT"].flatMap { FileManager.default.contents(atPath: $0) }
+    let wav = URL(fileURLWithPath: wavPath)
+    let hint = glossary.whisperHint(for: .english)
+    let done = DispatchSemaphore(value: 0)
+    func time(_ label: String, _ f: () async throws -> String) async {
+        let t0 = Date()
+        let out = (try? await f()) ?? "(failed)"
+        print(String(format: "%-34@ %.2fs  %@", label as NSString, Date().timeIntervalSince(t0), String(out.prefix(70))))
+    }
+    Task.detached {
+        await time("whisper, model loaded each time") { try Transcriber.transcribe(wav: wav, language: .english, hint: hint, config: config) }
+        WhisperServer.shared.start(config: config)
+        for _ in 0..<60 where WhisperServer.shared.endpoint(model: config.whisperModel) == nil { try? await Task.sleep(for: .milliseconds(500)) }
+        for i in 1...3 {
+            await time("whisper, model kept loaded #\(i)") { try Transcriber.transcribe(wav: wav, language: .english, hint: hint, config: config) }
+        }
+        WhisperServer.shared.stop()
+        var ctx = TargetContext(app: nil)
+        ctx.windowTitle = "cmux"
+        ctx.screenshotJPEG = shot
+        let raw1 = "So basically I want to review the box office report today and then we can talk about the sales routing changes."
+        let raw2 = "Okay so the numbers look right, let's push the release to next week please."
+        var other = ctx; other.windowTitle = "Slack"   // a different screen, so the next one starts cold
+        other.screenshotJPEG = ProcessInfo.processInfo.environment["CACHAI_TEST_SHOT2"].flatMap { FileManager.default.contents(atPath: $0) }
+        _ = try? await Cleanup.run(raw: raw1, language: .english, context: other, glossary: glossary, config: config)
+        await time("cleanup, read after recording") { try await Cleanup.run(raw: raw1, language: .english, context: ctx, glossary: glossary, config: config) }
+        _ = try? await Cleanup.run(raw: raw1, language: .english, context: other, glossary: glossary, config: config)
+        Cleanup.prefill(language: .english, context: ctx, glossary: glossary, config: config)
+        try? await Task.sleep(for: .seconds(3))   // the user is talking
+        await time("cleanup, read during recording") { try await Cleanup.run(raw: raw2, language: .english, context: ctx, glossary: glossary, config: config) }
         done.signal()
     }
     done.wait()
