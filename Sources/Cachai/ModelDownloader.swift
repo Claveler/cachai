@@ -10,16 +10,41 @@ final class ModelDownloader: NSObject, URLSessionDataDelegate {
         case unknown, ready, downloading(done: Int64, total: Int64), waiting(String)
     }
 
-    private(set) var status: Status = .unknown { didSet { notify() } }
+    /// What the downloader is doing. The status shown in Settings is read from it, so it can't say
+    /// "waiting" while a download is still running, or "downloading" when nothing is.
+    private enum Phase {
+        /// Nothing running: not checked yet, or the model is there.
+        case idle(ready: Bool)
+        /// Asking Ollama which models it has.
+        case checking(URLSessionDataTask)
+        /// Pulling the model.
+        case pulling(Pull)
+        /// Ollama off, no connection or an error: trying again in a minute.
+        case waiting(String, retry: Timer)
+    }
+    private struct Pull {
+        let task: URLSessionDataTask
+        /// Restarts a pull that has made no progress for 3 minutes (Ollama can give up on a dropped
+        /// connection without closing the request).
+        let watchdog: Timer
+        var done: Int64 = 0
+        var total: Int64 = 0
+        var lastProgress = Date()
+        var finished = false
+        var error: String?
+    }
+    private var phase = Phase.idle(ready: false) { didSet { onStatus(status) } }
+
+    var status: Status {
+        switch phase {
+        case .idle(let ready): ready ? .ready : .unknown
+        case .checking: .unknown
+        case .pulling(let p): p.finished ? .ready : .downloading(done: p.done, total: p.total)
+        case .waiting(let why, _): .waiting(why)
+        }
+    }
     var onStatus: (Status) -> Void = { _ in }
-    private var task: URLSessionDataTask?
     private var buffer = Data()
-    private var retry: Timer?
-    /// Restarts a download that has made no progress for 3 minutes (Ollama can give up on a
-    /// dropped connection without closing the request).
-    private var watchdog: Timer?
-    private var lastProgress = Date()
-    private var lastDone: Int64 = 0
     private var config = Store.loadConfig()
     private lazy var session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
 
@@ -27,88 +52,88 @@ final class ModelDownloader: NSObject, URLSessionDataDelegate {
     func ensure(config: Config) {
         self.config = config
         guard config.cleanupEnabled, config.cleanupProvider != "claude" else { return }
-        guard task == nil else { return }
+        switch phase {
+        case .checking, .pulling: return                 // already on it
+        case .waiting(_, let retry): retry.invalidate()  // check now instead of in a minute
+        case .idle: break
+        }
         guard let url = URL(string: config.ollamaURL + "/api/tags") else { return }
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, error in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if error != nil {
-                    self.status = .waiting("Ollama isn't running")
-                    self.scheduleRetry()
-                    return
-                }
-                let names = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["models"]
-                             as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
-                if names.contains(config.ollamaModel) || names.contains(config.ollamaModel + ":latest") {
-                    self.status = .ready
-                } else {
-                    self.pull()
-                }
-            }
-        }.resume()
+        let task = URLSession.shared.dataTask(with: url) { [weak self] data, _, error in
+            DispatchQueue.main.async { self?.checked(data: data, error: error, config: config) }
+        }
+        phase = .checking(task)
+        task.resume()
+    }
+
+    private func checked(data: Data?, error: Error?, config: Config) {
+        guard case .checking = phase else { return }
+        if error != nil { return wait("Ollama isn't running") }
+        let names = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["models"]
+                     as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        if names.contains(config.ollamaModel) || names.contains(config.ollamaModel + ":latest") {
+            phase = .idle(ready: true)
+        } else {
+            pull()
+        }
     }
 
     private func pull() {
-        guard task == nil, let url = URL(string: config.ollamaURL + "/api/pull") else { return }
+        guard let url = URL(string: config.ollamaURL + "/api/pull") else { return }
         var request = URLRequest(url: url, timeoutInterval: 120)
         request.httpMethod = "POST"
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["model": config.ollamaModel, "stream": true])
         buffer = Data()
-        status = .downloading(done: 0, total: 0)
-        lastProgress = Date()
-        lastDone = 0
-        task = session.dataTask(with: request)
-        task?.resume()
-        watchdog?.invalidate()
-        watchdog = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            guard let self, self.task != nil else { return }
-            if Date().timeIntervalSince(self.lastProgress) > 180 {
-                self.task?.cancel()   // didComplete runs and schedules a retry
-            }
+        let task = session.dataTask(with: request)
+        let watchdog = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            guard let self, case .pulling(let p) = self.phase, p.task === task else { return }
+            if Date().timeIntervalSince(p.lastProgress) > 180 { task.cancel() }   // didComplete retries
         }
+        phase = .pulling(Pull(task: task, watchdog: watchdog))
+        task.resume()
+    }
+
+    private func wait(_ why: String) {
+        let retry = Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in
+            self?.ensure(config: Store.loadConfig())
+        }
+        phase = .waiting(why, retry: retry)
     }
 
     // Ollama streams one JSON object per line: {"status":..., "total":..., "completed":...}
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard case .pulling(var p) = phase, p.task === dataTask else { return }
         buffer.append(data)
         while let nl = buffer.firstIndex(of: 0x0A) {
             let line = buffer[buffer.startIndex..<nl]
             buffer.removeSubrange(buffer.startIndex...nl)
             guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
             if let err = obj["error"] as? String {
-                status = .waiting(err)
-                continue
+                // Ollama reports the error and stops: end this pull, then wait and try again.
+                p.error = err
+                dataTask.cancel()
+                break
             }
             if let total = (obj["total"] as? NSNumber)?.int64Value, total > 100_000_000 {
                 let done = (obj["completed"] as? NSNumber)?.int64Value ?? 0
-                if done > lastDone { lastDone = done; lastProgress = Date() }
-                status = .downloading(done: done, total: total)
+                if done > p.done { p.lastProgress = Date() }
+                p.done = done
+                p.total = total
             }
-            if obj["status"] as? String == "success" { status = .ready }
+            if obj["status"] as? String == "success" { p.finished = true }
         }
+        phase = .pulling(p)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        self.task = nil
-        watchdog?.invalidate()
-        if status == .ready {
-            retry?.invalidate()
+        guard case .pulling(let p) = phase, p.task === task else { return }
+        p.watchdog.invalidate()
+        if p.finished {
+            phase = .idle(ready: true)
             Cleanup.warmUp(config: config)
         } else {
-            if error != nil { status = .waiting("No connection, will resume automatically") }
-            scheduleRetry()
+            wait(p.error ?? "No connection, will resume automatically")
         }
     }
-
-    private func scheduleRetry() {
-        retry?.invalidate()
-        retry = Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in
-            guard let self else { return }
-            self.ensure(config: Store.loadConfig())
-        }
-    }
-
-    private func notify() { onStatus(status) }
 
     var label: String {
         switch status {

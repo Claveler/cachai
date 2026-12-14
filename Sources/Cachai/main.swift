@@ -765,6 +765,18 @@ if let pasted = ProcessInfo.processInfo.environment["CACHAI_WATCH_TEST"],
     NSApplication.shared.run()
 }
 
+// Test: CACHAI_MODEL_TEST=1 checks the local cleanup model (pulling it if missing) and prints each status for 5 s.
+if ProcessInfo.processInfo.environment["CACHAI_MODEL_TEST"] == "1" {
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    ModelDownloader.shared.onStatus = { _ in print("status: \(ModelDownloader.shared.label.isEmpty ? "(checking)" : ModelDownloader.shared.label)") }
+    var config = Store.loadConfig()
+    if let url = ProcessInfo.processInfo.environment["CACHAI_MODEL_URL"] { config.ollamaURL = url }
+    ModelDownloader.shared.ensure(config: config)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { exit(0) }
+    NSApplication.shared.run()
+}
+
 // Test: CACHAI_LEARN_TEST="pasted|final" prints the fixes that edit would teach (nothing saved), and exits.
 if let t = ProcessInfo.processInfo.environment["CACHAI_LEARN_TEST"] {
     let parts = t.components(separatedBy: "|")
