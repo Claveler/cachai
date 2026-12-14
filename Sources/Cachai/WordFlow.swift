@@ -121,7 +121,7 @@ struct WordsView: View {
     let words: [Word]
     let dimmed: Bool
     let highlight: Bool
-    private let accent = Color(red: 0.92, green: 0.30, blue: 0.24)
+    private let accent = Brand.red
 
     var body: some View {
         FlowLayout(spacing: 4) {

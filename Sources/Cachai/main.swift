@@ -517,7 +517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let voicePeak = voice.max() ?? 0, restPeak = rest.max() ?? 1
             let drive = min(max((voicePeak - restPeak * 0.8) / (restPeak * 0.8), 0), 1)
             barAlpha = 0.45 + 0.55 * drive
-            statusItem.button?.image = Glyph.menuBar(color: NSColor(red: 0.84, green: 0.17, blue: 0.12, alpha: 1),
+            statusItem.button?.image = Glyph.menuBar(color: Brand.nsRed,
                                                      levels: levels, barAlpha: barAlpha)
         } else {
             levels = (0..<3).map { 0.35 + 0.35 * sin(t * 6 - Double($0) * 0.9) }   // a travelling ripple

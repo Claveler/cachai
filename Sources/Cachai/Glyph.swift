@@ -63,7 +63,7 @@ enum Glyph {
     /// Draws the icon on a 1024 canvas, y down.
     private static func drawAppIcon(levels: [CGFloat]?, barAlpha: CGFloat = 1) {
         guard let cg = NSGraphicsContext.current?.cgContext else { return }
-        NSColor(red: 0.835, green: 0.169, blue: 0.118, alpha: 1).setFill()
+        Brand.nsRed.setFill()
         NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824), xRadius: 185, yRadius: 185).fill()
         cg.saveGState()
         cg.translateBy(x: 512, y: 512)

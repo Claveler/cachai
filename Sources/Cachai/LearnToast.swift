@@ -13,7 +13,7 @@ final class LearnToastModel: ObservableObject {
 
 struct LearnToastView: View {
     @ObservedObject var model: LearnToastModel
-    private let accent = Color(red: 0.92, green: 0.30, blue: 0.24)
+    private let accent = Brand.red
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -39,25 +39,12 @@ struct LearnToastView: View {
                 }
             }
             Spacer(minLength: 8)
-            Button(action: model.onUndo) {
-                Text("Undo")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(Capsule().fill(Color.primary.opacity(0.12)))
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
-            }
-            .buttonStyle(.plain)
-            .help("Forget this fix")
+            Button("Undo", action: model.onUndo)
+                .buttonStyle(PanelButton())
+                .help("Forget this fix")
             if !model.learned {
-                Button(action: model.onLearnNow) {
-                    Text("Learn now")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(Capsule().fill(accent))
-                }
-                .buttonStyle(.plain)
+                Button("Learn now", action: model.onLearnNow)
+                    .buttonStyle(PanelButton(role: .primary))
                     .help("Apply this fix from now on, without waiting to see it again")
             }
         }
@@ -146,7 +133,7 @@ enum LearnToast {
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        let host = NSHostingView(rootView: LearnToastView(model: model))
+        let host = NSHostingView(rootView: LearnToastView(model: model).environment(\.controlActiveState, .key))
         host.sizingOptions = [.intrinsicContentSize]
         self.host = host
         if #available(macOS 26, *) {

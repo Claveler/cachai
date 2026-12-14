@@ -45,7 +45,7 @@ struct OverlayView: View {
                 Text("Edit selection")
                     .font(.system(size: 11, weight: .semibold))
                     .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(Capsule().fill(Color(red: 0.84, green: 0.17, blue: 0.12)))
+                    .background(Capsule().fill(Brand.red))
                     .foregroundStyle(.white)
                     .help("What you say is an instruction for the selected text")
             } else if model.promptMode {
@@ -98,17 +98,16 @@ struct OverlayView: View {
     private var languagePicker: some View {
         Button(action: model.onLanguageMenu) {
             HStack(spacing: 7) {
-                Circle().fill(model.phase == .listening ? Color.red : Color.secondary)
+                Circle().fill(model.phase == .listening ? Brand.red : Color.secondary)
                     .frame(width: 8, height: 8)
                     .opacity(model.phase == .listening ? 0.55 + Double(model.levels.last ?? 0) * 0.45 : 1)
                 Text(model.language.displayName).font(.system(size: 13, weight: .medium))
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 2)
         }
         .fixedSize()
         .disabled(model.phase != .listening)
-        .modifier(GlassButton(prominent: false))
+        .buttonStyle(PanelButton())
         .help("Language for this dictation")
     }
 
@@ -117,16 +116,7 @@ struct OverlayView: View {
         case .listening:
             meter
             iconButton("xmark", help: "Cancel (Esc)", prominent: false, action: model.onCancel)
-            Button(action: model.onSend) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(Color(red: 0.84, green: 0.17, blue: 0.12)))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Paste now (Enter)")
+            iconButton("arrow.up", help: "Paste now (Enter)", prominent: true, action: model.onSend)
         case .transcribing, .cleaning:
             ProgressView().controlSize(.small)
             iconButton("xmark", help: "Cancel, don't paste", prominent: false, action: model.onCancel)
@@ -140,12 +130,9 @@ struct OverlayView: View {
     private func iconButton(_ symbol: String, help: String, prominent: Bool,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .bold))
-                .frame(width: 18, height: 18)
+            Image(systemName: symbol).font(.system(size: 13, weight: .bold))
         }
-        .modifier(GlassButton(prominent: prominent))
-        .buttonBorderShape(.circle)
+        .buttonStyle(PanelButton(role: prominent ? .primary : .secondary, icon: true))
         .help(help)
     }
 
@@ -153,7 +140,7 @@ struct OverlayView: View {
         HStack(alignment: .center, spacing: 2) {
             ForEach(Array(model.levels.enumerated()), id: \.offset) { _, level in
                 Capsule()
-                    .fill(Color.red.opacity(0.75))
+                    .fill(Brand.red.opacity(0.8))
                     .frame(width: 3, height: 3 + CGFloat(level) * 20)
             }
         }
@@ -162,24 +149,45 @@ struct OverlayView: View {
     }
 }
 
-/// Liquid Glass buttons on macOS 26+, ordinary bordered buttons before that.
-struct GlassButton: ViewModifier {
-    let prominent: Bool
+/// Cachai's one red (the brand red), for every accent in the floating panels.
+enum Brand {
+    static let red = Color(nsRed)
+    static let nsRed = NSColor(srgbRed: 0xD5 / 255, green: 0x2B / 255, blue: 0x1E / 255, alpha: 1)
+}
 
-    func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
-            if prominent {
-                content.buttonStyle(.glassProminent).tint(.red)
+/// The one button style of Cachai's floating panels (the bar and the toast): Liquid Glass.
+/// - primary: glass under a brand red layer, white label (send, Learn now)
+/// - secondary: clear glass (cancel, language, Undo)
+/// Icon-only buttons are circles; buttons with text are pills.
+struct PanelButton: ButtonStyle {
+    enum Role { case primary, secondary }
+    var role: Role = .secondary
+    var icon = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let label = configuration.label
+            .font(.system(size: 13, weight: role == .primary ? .semibold : .medium))
+            .foregroundStyle(role == .primary ? AnyShapeStyle(Color.white) : AnyShapeStyle(.primary))
+            .frame(width: icon ? 30 : nil, height: 30)
+            .padding(.horizontal, icon ? 0 : 12)
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        return Group {
+            if #available(macOS 26, *) {
+                // The red is drawn as a layer on the glass, not as a glass tint: macOS drops glass
+                // tints in panels that aren't focused (the toast never is).
+                let red = role == .primary ? Brand.red.opacity(0.88) : Color.clear
+                if icon {
+                    label.background(Circle().fill(red)).glassEffect(.regular.interactive(), in: Circle())
+                } else {
+                    label.background(Capsule().fill(red)).glassEffect(.regular.interactive(), in: Capsule())
+                }
             } else {
-                content.buttonStyle(.glass)
-            }
-        } else {
-            if prominent {
-                content.buttonStyle(.borderedProminent).tint(.red)
-            } else {
-                content.buttonStyle(.bordered)
+                let fill = role == .primary ? AnyShapeStyle(Brand.red) : AnyShapeStyle(Color.primary.opacity(0.12))
+                if icon { label.background(Circle().fill(fill)) } else { label.background(Capsule().fill(fill)) }
             }
         }
+        .contentShape(icon ? AnyShape(Circle()) : AnyShape(Capsule()))
     }
 }
 
@@ -353,7 +361,7 @@ final class Overlay {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         model.onLanguageMenu = { [weak self] in self?.popLanguageMenu() }
-        let host = NSHostingView(rootView: OverlayView(model: model))
+        let host = NSHostingView(rootView: OverlayView(model: model).environment(\.controlActiveState, .key))
         host.sizingOptions = [.intrinsicContentSize]
         self.host = host
         if #available(macOS 26, *) {

@@ -101,7 +101,7 @@ enum PasteEffect {
         panel.orderFrontRegardless()
 
         let t = target.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
-        let red = NSColor(red: 0.92, green: 0.30, blue: 0.24, alpha: 1)
+        let red = Brand.nsRed
 
         // The text area, clipped to the letters.
         let host = CALayer()
