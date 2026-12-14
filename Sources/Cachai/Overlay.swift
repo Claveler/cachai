@@ -18,8 +18,8 @@ final class OverlayModel: ObservableObject {
     /// True for a moment after the paste: the words the cleanup changed glow in the accent.
     @Published var highlight = false
     @Published var checkProgress: CGFloat = 0
-    @Published var promptMode = false
-    @Published var editing = false
+    /// Dictation, prompt or edit: shown as a badge next to the language.
+    @Published var intent = TargetContext.Intent.dictate
 
     var onSend: () -> Void = {}
     var onCancel: () -> Void = {}
@@ -40,20 +40,23 @@ struct OverlayView: View {
                 .padding(.leading, 4)
                 .accessibilityLabel("Cachai")
             languagePicker
-            if model.editing {
+            switch model.intent {
+            case .edit:
                 Text("Edit selection")
                     .font(.system(size: 11, weight: .semibold))
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(Capsule().fill(Brand.red))
                     .foregroundStyle(.white)
                     .help("What you say is an instruction for the selected text")
-            } else if model.promptMode {
+            case .prompt:
                 Text("Prompt")
                     .font(.system(size: 11, weight: .semibold))
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(Capsule().strokeBorder(.secondary.opacity(0.6)))
                     .foregroundStyle(.secondary)
                     .help("Prompt mode: a task gets \"Done means:\" criteria for the agent")
+            case .dictate:
+                EmptyView()
             }
             VStack(alignment: .leading, spacing: 2) {
                 if let status { Text(status).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary) }
@@ -224,17 +227,27 @@ final class Overlay {
     let model = OverlayModel()
     private var panel: NSPanel?
     private var host: NSView?
+    /// The bar on screen. Each show gets a new id, and every delayed step (the deferred drop-in,
+    /// becoming key, a scheduled hide, the end of a fade-out) checks it is still the same showing,
+    /// so leftovers from the previous dictation can't touch the new bar.
+    private enum Presence: Equatable {
+        case hidden
+        case shown(UUID)
+        case hiding(UUID)
+    }
+    private var presence = Presence.hidden
     private var hideWork: DispatchWorkItem?
     private var lastLevelPush = Date.distantPast
 
     /// The screen the bar shows on: the one with the window being typed in (set per dictation).
     private var screen: NSScreen?
 
-    func show(language: Language, promptMode: Bool = false, editing: Bool = false, on screen: NSScreen? = nil) {
+    func show(language: Language, intent: TargetContext.Intent = .dictate, on screen: NSScreen? = nil) {
         hideWork?.cancel()
+        let showing = UUID()
+        presence = .shown(showing)
         self.screen = screen
-        model.promptMode = promptMode
-        model.editing = editing
+        model.intent = intent
         model.language = language
         model.phase = .listening
         model.text = ""
@@ -248,13 +261,13 @@ final class Overlay {
         // Measure on the next pass: SwiftUI applies the cleared text only then, and measuring now
         // would open the bar at the height of the previous dictation.
         DispatchQueue.main.async { [self] in
-            guard model.phase == .listening else { return }
+            guard presence == .shown(showing) else { return }
             host?.layoutSubtreeIfNeeded()
-            present(panel)
+            present(panel, showing)
         }
     }
 
-    private func present(_ panel: NSPanel) {
+    private func present(_ panel: NSPanel, _ showing: UUID) {
         // Drop in from under the menu bar with a little spring.
         let target = frame(for: panel)
         panel.setFrame(target.offsetBy(dx: 0, dy: 18).insetBy(dx: target.width * 0.03, dy: 0), display: false)
@@ -269,7 +282,7 @@ final class Overlay {
         // Become the active window (full Liquid Glass look) only after half a second: a key combo
         // typed right away (Right ⌥ then N for ñ) must still reach the user's app.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self, self.model.phase == .listening, panel.isVisible, panel.alphaValue > 0 else { return }
+            guard let self, self.presence == .shown(showing), self.model.phase == .listening else { return }
             panel.makeKey()
         }
     }
@@ -322,7 +335,7 @@ final class Overlay {
     }
 
     private func resize() {
-        guard let panel, panel.isVisible else { return }
+        guard let panel, case .shown = presence else { return }
         // Let SwiftUI lay out first, then grow or shrink smoothly from the top edge.
         DispatchQueue.main.async { [self] in
             let target = frame(for: panel)
@@ -338,22 +351,29 @@ final class Overlay {
     /// Where the red dot in the language pill is on screen (Cocoa coordinates), while the bar shows.
     /// The paste animation's dot sets off from here.
     var dotScreenPoint: NSPoint? {
-        guard let panel, panel.isVisible, panel.alphaValue > 0.1 else { return nil }
+        guard let panel, case .shown = presence, panel.alphaValue > 0.1 else { return nil }
         // Leading padding 12 + mark (4 + 18) + spacing 12 + pill padding ~10 + half the dot.
         return NSPoint(x: panel.frame.minX + 60, y: panel.frame.midY)
     }
 
     func hide(after seconds: TimeInterval = 0) {
         hideWork?.cancel()
+        guard case .shown(let showing) = presence else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let panel = self?.panel else { return }
+            guard let self, let panel = self.panel, self.presence == .shown(showing) else { return }
+            self.presence = .hiding(showing)
             let f = panel.frame
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.22
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.5, 0, 0.9, 0.6)
                 panel.animator().setFrame(f.offsetBy(dx: 0, dy: 22).insetBy(dx: f.width * 0.06, dy: f.height * 0.1), display: true)
                 panel.animator().alphaValue = 0
-            }, completionHandler: { panel.orderOut(nil) })
+            }, completionHandler: { [weak self] in
+                // A new dictation may have shown the bar again during the fade: leave it be.
+                guard let self, self.presence == .hiding(showing) else { return }
+                self.presence = .hidden
+                panel.orderOut(nil)
+            })
         }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)

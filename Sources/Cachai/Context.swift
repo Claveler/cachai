@@ -12,10 +12,18 @@ struct TargetContext {
     var fieldTextFull: String?
     var selectedText: String?
     var screenshotJPEG: Data?
-    /// Dictating to an AI agent: tasks get "Done means:" criteria (see Cleanup.promptModeSection).
-    var promptMode = false
-    /// Edit mode: the text the user selected; what they say is an instruction for it.
-    var editSelection: String?
+    /// What the user's voice is for in this dictation.
+    enum Intent: Equatable {
+        /// Plain dictation: what they say is the text.
+        case dictate
+        /// Dictating to an AI agent: tasks get "Done means:" criteria (see Cleanup.promptModeSection).
+        case prompt
+        /// What they say is an instruction for this selected text.
+        case edit(selection: String)
+    }
+    var intent = Intent.dictate
+    var editSelection: String? { if case .edit(let s) = intent { s } else { nil } }
+    var promptMode: Bool { intent == .prompt }
 
     /// `app`: the app to type into; defaults to the frontmost one (the Dock path passes the previous app).
     /// The screen showing the app's front window (where the user is typing), if any.
@@ -37,11 +45,13 @@ struct TargetContext {
     static func captureBasics(config: Config, app explicitApp: NSRunningApplication? = nil) -> TargetContext {
         let app = explicitApp ?? NSWorkspace.shared.frontmostApplication
         var ctx = TargetContext(app: app)
+        let isAgent: Bool
         switch config.promptMode {
-        case "always": ctx.promptMode = true
-        case "off": ctx.promptMode = false
-        default: ctx.promptMode = app?.bundleIdentifier.map { config.promptApps.contains($0) } ?? false
+        case "always": isAgent = true
+        case "off": isAgent = false
+        default: isAgent = app?.bundleIdentifier.map { config.promptApps.contains($0) } ?? false
         }
+        ctx.intent = isAgent ? .prompt : .dictate
         guard let pid = app?.processIdentifier, AXIsProcessTrusted() else { return ctx }
         EditWatcher.enableAccessibility(pid: pid)
         let axApp = AXUIElementCreateApplication(pid)

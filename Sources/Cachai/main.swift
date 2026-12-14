@@ -291,12 +291,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 recorder.release()
                 return
             }
-            ctx.editSelection = selection
-            ctx.promptMode = false
+            ctx.intent = .edit(selection: selection)
         }
         FallbackBackground.tintOpacity = min(max(config.overlayTint, 0), 1)
         LearnToast.hide()   // a new dictation takes the spot
-        overlay.show(language: language, promptMode: ctx.promptMode && config.cleanupEnabled, editing: ctx.editSelection != nil,
+        overlay.show(language: language, intent: ctx.promptMode && !config.cleanupEnabled ? .dictate : ctx.intent,
                      on: TargetContext.screen(of: ctx.app))
         Timing.mark("show bar")
         startPreview(language)
@@ -829,7 +828,7 @@ if let cases = ProcessInfo.processInfo.environment["CACHAI_CLEANUP_TEST"] {
             let f = line.split(separator: "\t", maxSplits: 3).map(String.init)
             guard f.count >= 3 else { continue }
             var ctx = TargetContext(app: nil)
-            if f.count == 4 { ctx.editSelection = f[3] }   // app, lang, instruction, selection
+            if f.count == 4 { ctx.intent = .edit(selection: f[3]) }   // app, lang, instruction, selection
             ctx.windowTitle = f[0]
             ctx.screenshotJPEG = shot
             let lang: Language = f[1] == "es" ? .spanish : .english
