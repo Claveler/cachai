@@ -110,7 +110,7 @@ enum ScreenText {
         }
     }
 
-    private static func distance(_ a: String, _ b: String) -> Int {
+    static func distance(_ a: String, _ b: String) -> Int {
         let a = Array(a), b = Array(b)
         var prev = Array(0...b.count)
         for i in 1...a.count {

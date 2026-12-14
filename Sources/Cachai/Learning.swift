@@ -79,6 +79,16 @@ enum Learning {
         return s + "\n</learned_from_user_edits>"
     }
 
+    /// What the edit watcher saw, in Application Support/Cachai/learn.log (last ~300 lines), to see
+    /// why an edit in some app taught nothing.
+    static func log(_ m: String) {
+        let url = Store.dir.appendingPathComponent("learn.log")
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        var lines = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        lines.append("[\(stamp)] \(m)")
+        try? lines.suffix(300).joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
     static func hasMisspelling(_ phrase: String) -> Bool {
         let checker = NSSpellChecker.shared
         for lang in ["en", "es"] {
@@ -124,12 +134,7 @@ enum Learning {
     @discardableResult
     static func record(app: String, raw: String, pasted: String, final: String) -> Outcome {
         var outcome = Outcome()
-        let a = tokens(pasted), b = tokens(final)
-        guard !a.isEmpty, !b.isEmpty, normJoin(a) != normJoin(b) else { return outcome }
-        let hunks = replaceHunks(a, b)
-        let changed = hunks.reduce(0) { $0 + max($1.0.count, $1.1.count) }
-        // A fix, not a rewrite: at most a third of the words, and at most 6 of them.
-        guard changed > 0, changed <= 6, Double(changed) <= Double(a.count) / 3 + 1 else { return outcome }
+        guard let found = fixes(pasted: pasted, final: final) else { return outcome }
 
         let c = Correction(date: Date(), app: app, raw: raw, pasted: pasted, final: final)
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
@@ -143,10 +148,7 @@ enum Learning {
         }
 
         var fixes = loadFixes()
-        for (wrongWords, rightWords) in hunks where (1...3).contains(wrongWords.count) && (1...3).contains(rightWords.count) {
-            let wrong = wrongWords.map(stripPunct).joined(separator: " ")
-            let right = rightWords.map(stripPunct).joined(separator: " ")
-            guard !wrong.isEmpty, !right.isEmpty, wrong.lowercased() != right.lowercased() else { continue }
+        for (wrong, right) in found {
             if let i = fixes.firstIndex(where: { $0.wrong.lowercased() == wrong.lowercased() && $0.right == right }) {
                 fixes[i].count += 1
                 fixes[i].lastSeen = Date()
@@ -161,17 +163,85 @@ enum Learning {
         return outcome
     }
 
+    /// The fixes one edit teaches, word or phrase on either side (up to 6 words each), or nil when
+    /// the edit is a rewrite rather than a fix. Changes a word or two apart count as one phrase,
+    /// a word added or removed is kept with its neighbour ("en la" → "en la historia"), and changes
+    /// that look like a misreading of the screen rather than the user's edit are skipped.
+    static func fixes(pasted: String, final: String) -> [(String, String)]? {
+        let a = tokens(pasted), b = tokens(final)
+        guard !a.isEmpty, !b.isEmpty, normJoin(a) != normJoin(b) else { return nil }
+        var spans = mergeNearby(replaceSpans(a, b))
+        let changed = spans.reduce(0) { $0 + max($1.a.count, $1.b.count) }
+        // A fix, not a rewrite: at most half of the words, and at most 12 of them.
+        guard changed > 0, changed <= 12, Double(changed) <= Double(a.count) / 2 + 1 else { return nil }
+
+        // A reading cut short at either end (the window clipped the line, or the user was mid-retype)
+        // isn't an edit: drop changes touching a cut-off start or end.
+        let cutStart = startsLower(b) && !startsLower(a)
+        // Only the first letter's case changed at the start: a cut-off reading, or a sentence
+        // capital, either way not a fix.
+        spans.removeAll { $0.a.lowerBound == 0 && $0.a.count == 1 && $0.b.count == 1 && a[0].lowercased() == b[0].lowercased() }
+        let cutEnd = endsSentence(a) && !endsSentence(b)
+        spans.removeAll { ($0.a.lowerBound == 0 && cutStart) || ($0.a.upperBound == a.count && cutEnd) }
+
+        var out: [(String, String)] = []
+        for var s in spans {
+            // Only added or only removed words: keep a neighbouring word so the fix has an anchor.
+            if s.a.isEmpty || s.b.isEmpty {
+                if s.a.lowerBound > 0 && s.b.lowerBound > 0 {
+                    s.a = (s.a.lowerBound - 1)..<s.a.upperBound; s.b = (s.b.lowerBound - 1)..<s.b.upperBound
+                } else if s.a.upperBound < a.count && s.b.upperBound < b.count {
+                    s.a = s.a.lowerBound..<(s.a.upperBound + 1); s.b = s.b.lowerBound..<(s.b.upperBound + 1)
+                } else { continue }
+            }
+            guard (1...6).contains(s.a.count), (1...6).contains(s.b.count) else { continue }
+            let wrong = phrase(a[s.a]), right = phrase(b[s.b])
+            guard !wrong.isEmpty, !right.isEmpty, wrong != right,
+                  !looksMisread(wrong, right) else { continue }
+            out.append((wrong, right))
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    /// Words joined, with the punctuation at the phrase's two ends stripped (inside kept).
+    private static func phrase(_ words: ArraySlice<String>) -> String {
+        words.joined(separator: " ").trimmingCharacters(in: .punctuationCharacters.union(.symbols).union(.whitespaces))
+    }
+
+    /// Same words, case included (punctuation and spacing ignored).
+    static func sameWords(_ x: String, _ y: String) -> Bool { normJoin(tokens(x)) == normJoin(tokens(y)) }
+
+    private static func startsLower(_ t: [String]) -> Bool { t.first?.first?.isLowercase ?? false }
+    private static func endsSentence(_ t: [String]) -> Bool {
+        guard let c = t.last?.last else { return false }
+        return ".!?".contains(c)
+    }
+
+    /// A real word turned into a non-word one or two letters away ("glass" → "qlass") is the screen
+    /// reader misreading a letter, not the user fixing a word.
+    /// Likewise a space lost or added ("I make" → "Imake"), unless the result is a glossary term.
+    static func looksMisread(_ wrong: String, _ right: String) -> Bool {
+        guard !hasMisspelling(wrong), hasMisspelling(right) else { return false }
+        let squash = { (s: String) in s.filter { !$0.isWhitespace } }
+        if squash(wrong) == squash(right) {
+            let g = Glossary.load()
+            return !(g.both + g.english + g.spanish).contains { $0.caseInsensitiveCompare(right) == .orderedSame }
+        }
+        return ScreenText.distance(wrong.lowercased(), right.lowercased()) <= 2
+    }
+
     // MARK: word diff
 
     private static func tokens(_ s: String) -> [String] { s.split(whereSeparator: { $0.isWhitespace }).map(String.init) }
-    private static func norm(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+    /// Letters and digits, case kept: "box office" → "Box Office" is a fix worth learning.
+    private static func norm(_ s: String) -> String { s.filter { $0.isLetter || $0.isNumber } }
     private static func normJoin(_ t: [String]) -> String { t.map(norm).joined(separator: " ") }
-    private static func stripPunct(_ s: String) -> String {
-        s.trimmingCharacters(in: .punctuationCharacters.union(.symbols))
-    }
 
-    /// Replaced spans between two word lists (deletions and insertions paired up between matches).
-    static func replaceHunks(_ a: [String], _ b: [String]) -> [([String], [String])] {
+    struct Span { var a: Range<Int>; var b: Range<Int> }
+
+    /// Replaced spans between two word lists (deletions and insertions paired up between matches),
+    /// as index ranges into each list.
+    static func replaceSpans(_ a: [String], _ b: [String]) -> [Span] {
         let na = a.map(norm), nb = b.map(norm)
         var lcs = Array(repeating: Array(repeating: 0, count: b.count + 1), count: a.count + 1)
         for i in stride(from: a.count - 1, through: 0, by: -1) {
@@ -179,24 +249,37 @@ enum Learning {
                 lcs[i][j] = na[i] == nb[j] ? lcs[i + 1][j + 1] + 1 : max(lcs[i + 1][j], lcs[i][j + 1])
             }
         }
-        var hunks: [([String], [String])] = []
-        var del: [String] = [], ins: [String] = []
-        var i = 0, j = 0
+        var spans: [Span] = []
+        var i = 0, j = 0, si = 0, sj = 0
         func flush() {
-            if !del.isEmpty || !ins.isEmpty { hunks.append((del, ins)) }
-            del = []; ins = []
+            if si < i || sj < j { spans.append(Span(a: si..<i, b: sj..<j)) }
         }
         while i < a.count || j < b.count {
             if i < a.count && j < b.count && na[i] == nb[j] {
-                flush(); i += 1; j += 1
+                flush(); i += 1; j += 1; si = i; sj = j
             } else if j < b.count && (i == a.count || lcs[i][j + 1] >= lcs[i + 1][j]) {
-                ins.append(b[j]); j += 1
+                j += 1
             } else {
-                del.append(a[i]); i += 1
+                i += 1
             }
         }
         flush()
-        return hunks
+        return spans
+    }
+
+    /// Changes with one unchanged word between them are one phrase edit: "Puedes hacer los" →
+    /// "Vas a hacer tus" splits at "hacer" but is one fix.
+    static func mergeNearby(_ spans: [Span]) -> [Span] {
+        var out: [Span] = []
+        for s in spans {
+            if let last = out.last, s.a.lowerBound - last.a.upperBound <= 1, s.b.lowerBound - last.b.upperBound <= 1,
+               s.a.upperBound - last.a.lowerBound <= 6, s.b.upperBound - last.b.lowerBound <= 6 {
+                out[out.count - 1] = Span(a: last.a.lowerBound..<s.a.upperBound, b: last.b.lowerBound..<s.b.upperBound)
+            } else {
+                out.append(s)
+            }
+        }
+        return out
     }
 }
 
@@ -233,17 +316,18 @@ final class EditWatcher {
         lastReading = nil
         agreed = nil
         misses = 0
+        Learning.log("\(appName): watching \"\(pasted.prefix(60))\"")
         timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.tick() }
     }
 
     private func tick() {
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
             if awaySince == nil { awaySince = Date() }
-            if Date().timeIntervalSince(awaySince!) > 2 { return finish() }
+            if Date().timeIntervalSince(awaySince!) > 2 { Learning.log("\(appName): left the app"); return finish() }
             return
         }
         awaySince = nil
-        if Date().timeIntervalSince(started) > 90 { return finish() }
+        if Date().timeIntervalSince(started) > 90 { Learning.log("\(appName): 90 s up"); return finish() }
         guard !reading else { return }
         reading = true
         let pid = self.pid, pasted = self.pasted
@@ -257,10 +341,12 @@ final class EditWatcher {
                 guard let match, match.coverage >= 0.4 else {
                     // Gone from the screen (sent, cleared, scrolled away): stop with what we have.
                     self.misses += 1
+                    Learning.log("\(self.appName): not found (best \(String(format: "%.2f", match?.coverage ?? 0)), \(lines.count) lines)")
                     if self.misses >= 2 { self.finish() }
                     return
                 }
                 self.misses = 0
+                Learning.log("\(self.appName): read \(String(format: "%.2f", match.coverage)) \"\(match.text.prefix(80))\"")
                 if match.text == self.lastReading { self.agreed = match.text }
                 self.lastReading = match.text
             }
@@ -270,11 +356,18 @@ final class EditWatcher {
     private func finish() {
         timer?.invalidate()
         timer = nil
-        guard let final = agreed?.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        guard let final = agreed?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            Learning.log("\(appName): stopped without a steady reading")
+            return
+        }
         agreed = nil
         let pastedTrim = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-        if ScreenText.words(final) != ScreenText.words(pastedTrim) {
+        if Learning.sameWords(final, pastedTrim) {
+            Learning.log("\(appName): no edit")
+        } else {
             let outcome = Learning.record(app: appName, raw: raw, pasted: pastedTrim, final: final)
+            Learning.log("\(appName): edit \"\(final.prefix(80))\" → " + (outcome.isEmpty ? "nothing to learn" :
+                (outcome.noticed + outcome.learned).map { "\($0.wrong) → \($0.right)" }.joined(separator: "; ")))
             if !outcome.isEmpty { onOutcome(outcome, final) }
         }
     }

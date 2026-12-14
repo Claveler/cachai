@@ -691,6 +691,15 @@ if let needle = ProcessInfo.processInfo.environment["CACHAI_FX_TEST"],
     NSApp.run()
 }
 
+// Test: CACHAI_LEARN_TEST="pasted|final" prints the fixes that edit would teach (nothing saved), and exits.
+if let t = ProcessInfo.processInfo.environment["CACHAI_LEARN_TEST"] {
+    let parts = t.components(separatedBy: "|")
+    if let found = Learning.fixes(pasted: parts[0], final: parts.count > 1 ? parts[1] : "") {
+        for (w, r) in found { print("\(w) → \(r)") }
+    } else { print("(nothing to learn)") }
+    exit(0)
+}
+
 // Test: CACHAI_STYLE_TEST="text" prints the text after the enforced style rules, and exits.
 if let t = ProcessInfo.processInfo.environment["CACHAI_STYLE_TEST"] {
     print(Style.enforce(t, config: Store.loadConfig()))

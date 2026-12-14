@@ -28,10 +28,13 @@ struct LearnToastView: View {
                 if let fix = model.fix {
                     HStack(spacing: 8) {
                         Text(fix.wrong).strikethrough().foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
                         Image(systemName: "arrow.right").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary)
                         Text(fix.right).fontWeight(.semibold)
+                            .lineLimit(1).truncationMode(.middle).layoutPriority(1)
                         if model.more > 0 {
                             Text("and \(model.more) more").font(.system(size: 12)).foregroundStyle(.secondary)
+                                .fixedSize()
                         }
                     }
                     .font(.system(size: 14))
