@@ -221,6 +221,12 @@ enum Learning {
     /// reader misreading a letter, not the user fixing a word.
     /// Likewise a space lost or added ("I make" → "Imake"), unless the result is a glossary term.
     static func looksMisread(_ wrong: String, _ right: String) -> Bool {
+        // Characters the screen reader mixes up: 0/O, 1/l/I, 5/S, rn/m.
+        let fold = { (s: String) in
+            s.lowercased().replacingOccurrences(of: "rn", with: "m")
+                .map { c -> Character in ["0": "o", "1": "l", "i": "l", "5": "s"][c] ?? c }
+        }
+        if wrong.lowercased() != right.lowercased(), String(fold(wrong)) == String(fold(right)) { return true }
         guard !hasMisspelling(wrong), hasMisspelling(right) else { return false }
         let squash = { (s: String) in s.filter { !$0.isWhitespace } }
         if squash(wrong) == squash(right) {
@@ -302,6 +308,8 @@ final class EditWatcher {
     private var lastReading: String?
     private var agreed: String?
     private var misses = 0
+    /// Readings in a row that agree and differ from the paste: the edit is done at 3 (about 4.5 s).
+    private var settled = 0
     private var reading = false
 
     func watch(app: NSRunningApplication?, before: String, raw: String, pasted: String) {
@@ -316,6 +324,7 @@ final class EditWatcher {
         lastReading = nil
         agreed = nil
         misses = 0
+        settled = 0
         Learning.log("\(appName): watching \"\(pasted.prefix(60))\"")
         timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.tick() }
     }
@@ -347,7 +356,15 @@ final class EditWatcher {
                 }
                 self.misses = 0
                 Learning.log("\(self.appName): read \(String(format: "%.2f", match.coverage)) \"\(match.text.prefix(80))\"")
-                if match.text == self.lastReading { self.agreed = match.text }
+                if match.text == self.lastReading {
+                    self.agreed = match.text
+                    // Edited and left alone for a few seconds: decide now, while the user is still
+                    // here, instead of when they leave the app (a terminal keeps the text on screen).
+                    if Learning.sameWords(match.text, self.pasted) { self.settled = 0 } else { self.settled += 1 }
+                    if self.settled >= 3 { Learning.log("\(self.appName): edit settled"); self.finish(); return }
+                } else {
+                    self.settled = 0
+                }
                 self.lastReading = match.text
             }
         }

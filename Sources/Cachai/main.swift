@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
     private var state: State = .idle
+    /// A learning toast that arrived mid-dictation: shown once the dictation is over.
+    private var pendingToast: (Learning.Outcome, String)?
     private var config = Store.loadConfig()
     private let recorder = Recorder()
     private let preview = LivePreview()
@@ -108,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         globe.install()
         EditWatcher.shared.onOutcome = { outcome, final in
             if case .idle = self.state { LearnToast.show(outcome, correctionFinal: final) }
+            else { self.pendingToast = (outcome, final) }
         }
         SettingsWindow.model.onChange = { [weak self] in self?.settingsChanged($0) }
         SettingsWindow.model.suspendShortcuts = { [weak self] suspended in
@@ -469,6 +472,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         state = .idle
         context = nil
         screenshotTask = nil
+        if let (outcome, final) = pendingToast {
+            pendingToast = nil
+            // After the bar and the paste effect have gone.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, case .idle = self.state else { return }
+                LearnToast.show(outcome, correctionFinal: final)
+            }
+        }
         lastNote = note
         setIcon(.idle)
         statusItem.button?.action = nil
