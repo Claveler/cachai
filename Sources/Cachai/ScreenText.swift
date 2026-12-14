@@ -65,7 +65,7 @@ enum ScreenText {
         guard !pastedWords.isEmpty else { return nil }
         let candidates = lines.filter { line in
             let w = words(line.text)
-            let hits = w.filter { pastedWords.contains($0) }.count
+            let hits = w.filter { near($0, in: pastedWords) }.count
             return hits >= min(2, pastedWords.count) && Double(hits) / Double(max(w.count, 1)) >= 0.5
         }.sorted { $0.rect.maxY > $1.rect.maxY }   // top to bottom
         guard !candidates.isEmpty else { return nil }
@@ -79,7 +79,10 @@ enum ScreenText {
                 groups.append([line])
             }
         }
-        func hits(_ g: [Line]) -> Int { Set(words(g.map(\.text).joined(separator: " "))).intersection(pastedWords).count }
+        func hits(_ g: [Line]) -> Int {
+            let seen = Set(words(g.map(\.text).joined(separator: " ")))
+            return pastedWords.filter { near($0, in: seen) }.count
+        }
         guard let best = groups.max(by: { (hits($0), -$0.last!.rect.minY) < (hits($1), -$1.last!.rect.minY) })
         else { return nil }
         let rect = best.dropFirst().reduce(best[0].rect) { $0.union($1.rect) }
@@ -95,6 +98,29 @@ enum ScreenText {
         guard let first = tokens.firstIndex(where: { pastedWords.contains(norm($0)) }),
               let last = tokens.lastIndex(where: { pastedWords.contains(norm($0)) }) else { return text }
         return tokens[first...last].joined(separator: " ")
+    }
+
+    /// A word matches if it's in the set, or (4+ letters) within a small misread of one that is:
+    /// OCR on low-resolution screens turns "main" into "fflain", "permissions" into "pepfflissions".
+    static func near(_ word: String, in set: Set<String>) -> Bool {
+        if set.contains(word) { return true }
+        guard word.count >= 4 else { return false }
+        return set.contains { other in
+            abs(other.count - word.count) <= 2 && other.count >= 4 && distance(word, other) <= max(1, word.count / 4)
+        }
+    }
+
+    private static func distance(_ a: String, _ b: String) -> Int {
+        let a = Array(a), b = Array(b)
+        var prev = Array(0...b.count)
+        for i in 1...a.count {
+            var cur = [i] + Array(repeating: 0, count: b.count)
+            for j in 1...b.count {
+                cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+            }
+            prev = cur
+        }
+        return prev[b.count]
     }
 
     static func words(_ s: String) -> [String] {
@@ -136,10 +162,10 @@ enum ScreenText {
             guard let window = content.windows.first(where: { $0.windowID == windowID }) else { return nil }
             let filter = SCContentFilter(desktopIndependentWindow: window)
             let cfg = SCStreamConfiguration()
-            let scale = CGFloat(filter.pointPixelScale)
+            let scale = CGFloat(filter.pointPixelScale)   // native: capturing above it breaks recognition
             var w = bounds.width * scale, h = bounds.height * scale
             let longEdge = max(w, h)
-            if longEdge > 2600 { w *= 2600 / longEdge; h *= 2600 / longEdge }   // enough for small text
+            if longEdge > 4000 { w *= 4000 / longEdge; h *= 4000 / longEdge }
             cfg.width = Int(w)
             cfg.height = Int(h)
             cfg.showsCursor = false

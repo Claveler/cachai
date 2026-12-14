@@ -18,6 +18,22 @@ struct TargetContext {
     var editSelection: String?
 
     /// `app`: the app to type into; defaults to the frontmost one (the Dock path passes the previous app).
+    /// The screen showing the app's front window (where the user is typing), if any.
+    static func screen(of app: NSRunningApplication?) -> NSScreen? {
+        guard let pid = app?.processIdentifier else { return nil }
+        let infos = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                     as? [[String: Any]]) ?? []
+        guard let info = infos.first(where: {
+                  ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+              }),
+              let dict = info[kCGWindowBounds as String] as? NSDictionary,
+              let b = CGRect(dictionaryRepresentation: dict) else { return nil }
+        // Window bounds have a top-left origin; screens use Cocoa's bottom-left.
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let center = NSPoint(x: b.midX, y: primaryHeight - b.midY)
+        return NSScreen.screens.first { $0.frame.contains(center) }
+    }
+
     static func captureBasics(config: Config, app explicitApp: NSRunningApplication? = nil) -> TargetContext {
         let app = explicitApp ?? NSWorkspace.shared.frontmostApplication
         var ctx = TargetContext(app: app)

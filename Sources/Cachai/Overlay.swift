@@ -219,8 +219,12 @@ final class Overlay {
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
-    func show(language: Language, promptMode: Bool = false, editing: Bool = false) {
+    /// The screen the bar shows on: the one with the window being typed in (set per dictation).
+    private var screen: NSScreen?
+
+    func show(language: Language, promptMode: Bool = false, editing: Bool = false, on screen: NSScreen? = nil) {
         hideWork?.cancel()
+        self.screen = screen
         model.promptMode = promptMode
         model.editing = editing
         model.language = language
@@ -364,10 +368,11 @@ final class Overlay {
         return panel
     }
 
-    /// Top centre of the screen the mouse is on, just under the menu bar: rarely where you type.
+    /// Top centre of the screen with the window being typed in (else the mouse's), just under the
+    /// menu bar: rarely where you type.
     private func frame(for panel: NSPanel) -> NSRect {
         let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+        let screen = self.screen ?? NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let size = host?.fittingSize ?? NSSize(width: 600, height: 64)
         return NSRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height - 12,

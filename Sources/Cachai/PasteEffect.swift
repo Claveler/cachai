@@ -30,7 +30,7 @@ enum PasteEffect {
             Task.detached(priority: .userInitiated) {
                 let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "?"
                 log("paste in \(appName): \"\(text.prefix(60))\"")
-                guard let snap = await ScreenText.windowSnapshot(pid: pid, accurate: false) else { log("no capture"); return }
+                guard let snap = await ScreenText.windowSnapshot(pid: pid, accurate: true) else { log("no capture"); return }
                 log("captured window \(Int(snap.bounds.width))x\(Int(snap.bounds.height)) at \(Int(snap.bounds.minX)),\(Int(snap.bounds.minY))")
                 let found = ScreenText.find(text, in: snap.lines)
                 log(found.map { "match \($0.coverage) at \($0.rect): \"\($0.text)\"" } ?? "no match in \(snap.lines.count) lines; bottom lines: " + snap.lines.sorted { $0.rect.minY < $1.rect.minY }.prefix(4).map(\.text).joined(separator: " | "))

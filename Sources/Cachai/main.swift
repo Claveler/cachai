@@ -278,7 +278,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         context = ctx
         FallbackBackground.tintOpacity = min(max(config.overlayTint, 0), 1)
         LearnToast.hide()   // a new dictation takes the spot
-        overlay.show(language: language, promptMode: ctx.promptMode && config.cleanupEnabled, editing: ctx.editSelection != nil)
+        overlay.show(language: language, promptMode: ctx.promptMode && config.cleanupEnabled, editing: ctx.editSelection != nil,
+                     on: TargetContext.screen(of: ctx.app))
         Timing.mark("show bar")
         previewPrefix = ""
         startPreview(language)
@@ -703,6 +704,10 @@ if let needle = ProcessInfo.processInfo.environment["CACHAI_FIND_TEST"],
             let t0 = Date()
             let lines = await ScreenText.windowLines(pid: target.processIdentifier, accurate: accurate)
             let match = ScreenText.find(needle, in: lines)
+            if ProcessInfo.processInfo.environment["CACHAI_FIND_DUMP"] == "1",
+               let snap = await ScreenText.windowSnapshot(pid: target.processIdentifier, accurate: accurate) {
+                print("   window \(snap.bounds), image \(snap.image.width)x\(snap.image.height)")
+            }
             if ProcessInfo.processInfo.environment["CACHAI_FIND_DUMP"] == "1" {
                 for l in lines.suffix(25) { print("   [\(Int(l.rect.minY))] \(l.text)") }
             }
