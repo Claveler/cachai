@@ -170,7 +170,7 @@ enum Learning {
     static func fixes(pasted: String, final: String) -> [(String, String)]? {
         let a = tokens(pasted), b = tokens(final)
         guard !a.isEmpty, !b.isEmpty, normJoin(a) != normJoin(b) else { return nil }
-        var spans = mergeNearby(replaceSpans(a, b))
+        var spans = mergeNearby(dropMoves(replaceSpans(a, b), a, b))
         let changed = spans.reduce(0) { $0 + max($1.a.count, $1.b.count) }
         // A fix, not a rewrite: at most half of the words, and at most 12 of them.
         guard changed > 0, changed <= 12, Double(changed) <= Double(a.count) / 2 + 1 else { return nil }
@@ -201,6 +201,31 @@ enum Learning {
             out.append((wrong, right))
         }
         return out.isEmpty ? nil : out
+    }
+
+    /// Words that only moved aren't a fix: the screen reader put a wrapped line's pieces in another
+    /// order. A change whose removed words are all added back by other changes (or whose added words
+    /// were all removed elsewhere) is one end of a move, and is dropped.
+    static func dropMoves(_ spans: [Span], _ a: [String], _ b: [String]) -> [Span] {
+        func bag(_ w: ArraySlice<String>) -> [String: Int] {
+            w.map(norm).filter { !$0.isEmpty }.reduce(into: [:]) { $0[$1, default: 0] += 1 }
+        }
+        func minus(_ x: [String: Int], _ y: [String: Int]) -> [String: Int] {
+            x.reduce(into: [:]) { r, e in let n = e.value - (y[e.key] ?? 0); if n > 0 { r[e.key] = n } }
+        }
+        func covered(_ x: [String: Int], by y: [String: Int]) -> Bool {
+            !x.isEmpty && x.allSatisfy { (y[$0.key] ?? 0) >= $0.value }
+        }
+        let removed = spans.map { minus(bag(a[$0.a]), bag(b[$0.b])) }
+        let added = spans.map { minus(bag(b[$0.b]), bag(a[$0.a])) }
+        func others(_ all: [[String: Int]], but k: Int) -> [String: Int] {
+            all.indices.filter { $0 != k }.reduce(into: [:]) { r, i in all[i].forEach { r[$0.key, default: 0] += $0.value } }
+        }
+        return spans.indices.filter { k in
+            // Same words, another order: a reorder, not a fix.
+            !(removed[k].isEmpty && added[k].isEmpty && !spans[k].a.isEmpty) &&
+            !covered(removed[k], by: others(added, but: k)) && !covered(added[k], by: others(removed, but: k))
+        }.map { spans[$0] }
     }
 
     /// Words joined, with the punctuation at the phrase's two ends stripped (inside kept).

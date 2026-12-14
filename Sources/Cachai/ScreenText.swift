@@ -63,11 +63,11 @@ enum ScreenText {
     static func find(_ pasted: String, in lines: [Line]) -> Match? {
         let pastedWords = Set(words(pasted))
         guard !pastedWords.isEmpty else { return nil }
-        let candidates = lines.filter { line in
+        let candidates = rows(lines).filter { line in
             let w = words(line.text)
             let hits = w.filter { near($0, in: pastedWords) }.count
             return hits >= min(2, pastedWords.count) && Double(hits) / Double(max(w.count, 1)) >= 0.5
-        }.sorted { $0.rect.maxY > $1.rect.maxY }   // top to bottom
+        }
         guard !candidates.isEmpty else { return nil }
 
         // Group consecutive lines that sit right under each other.
@@ -88,6 +88,25 @@ enum ScreenText {
         let rect = best.dropFirst().reduce(best[0].rect) { $0.union($1.rect) }
         let text = trimToPaste(best.map(\.text).joined(separator: " "), pasted: pasted)
         return Match(text: text, rect: rect, coverage: Double(hits(best)) / Double(pastedWords.count))
+    }
+
+    /// The text recognizer can return one visual line as several pieces, with tops a pixel or two
+    /// apart. Joins the pieces of each row left to right and returns the rows top to bottom, so
+    /// wrapped text reads in order ("is dead these days, but" not "is dead but … these days,").
+    static func rows(_ lines: [Line]) -> [Line] {
+        var rows: [[Line]] = []
+        for line in lines.sorted(by: { $0.rect.maxY > $1.rect.maxY }) {
+            if let first = rows.last?.first, line.rect.midY > first.rect.minY, line.rect.midY < first.rect.maxY {
+                rows[rows.count - 1].append(line)
+            } else {
+                rows.append([line])
+            }
+        }
+        return rows.map { row in
+            let ordered = row.sorted { $0.rect.minX < $1.rect.minX }
+            return Line(text: ordered.map(\.text).joined(separator: " "),
+                        rect: ordered.dropFirst().reduce(ordered[0].rect) { $0.union($1.rect) })
+        }
     }
 
     /// Drops words before the first and after the last word that also appears in the paste
