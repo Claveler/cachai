@@ -245,6 +245,16 @@ final class Overlay {
         model.levels = Array(repeating: 0, count: model.levels.count)
         let panel = self.panel ?? makePanel()
         self.panel = panel
+        // Measure on the next pass: SwiftUI applies the cleared text only then, and measuring now
+        // would open the bar at the height of the previous dictation.
+        DispatchQueue.main.async { [self] in
+            guard model.phase == .listening else { return }
+            host?.layoutSubtreeIfNeeded()
+            present(panel)
+        }
+    }
+
+    private func present(_ panel: NSPanel) {
         // Drop in from under the menu bar with a little spring.
         let target = frame(for: panel)
         panel.setFrame(target.offsetBy(dx: 0, dy: 18).insetBy(dx: target.width * 0.03, dy: 0), display: false)
