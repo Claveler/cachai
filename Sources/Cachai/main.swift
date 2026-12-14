@@ -45,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastLanguage: Language = .english {
         didSet {
             guard lastLanguage != oldValue else { return }
-            config.lastLanguage = lastLanguage.rawValue
+            config.lastLanguage = lastLanguage
             Store.saveConfig(config)
         }
     }
@@ -81,7 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         NSApp.mainMenu = makeMainMenu()
         registerShortcuts()
-        lastLanguage = config.lastLanguage == "es" ? .spanish : .english
+        lastLanguage = config.lastLanguage
         globe.enabled = config.useGlobeKey
         globe.keyCode = config.triggerKeyCode
         globe.holdDelay = Double(config.triggerDelayMs) / 1000
@@ -595,7 +595,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !config.cleanupEnabled { shot.action = nil }
         menu.addItem(shot)
         let prompt = NSMenuItem(title: "Prompt mode (for AI agents)", action: #selector(togglePromptMode), keyEquivalent: "")
-        prompt.state = config.promptMode != "off" ? .on : .off
+        prompt.state = config.promptMode != .off ? .on : .off
         if !config.cleanupEnabled { prompt.action = nil }
         menu.addItem(prompt)
         menu.addItem(.separator())
@@ -608,7 +608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openSettingsWindow() { SettingsWindow.show() }
 
     @objc private func togglePromptMode() {
-        config.promptMode = config.promptMode == "off" ? "auto" : "off"
+        config.promptMode = config.promptMode == .off ? .auto : .off
         Store.saveConfig(config)
         SettingsWindow.model.config.promptMode = config.promptMode
     }

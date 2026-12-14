@@ -47,9 +47,9 @@ struct TargetContext {
         var ctx = TargetContext(app: app)
         let isAgent: Bool
         switch config.promptMode {
-        case "always": isAgent = true
-        case "off": isAgent = false
-        default: isAgent = app?.bundleIdentifier.map { config.promptApps.contains($0) } ?? false
+        case .always: isAgent = true
+        case .off: isAgent = false
+        case .auto: isAgent = app?.bundleIdentifier.map { config.promptApps.contains($0) } ?? false
         }
         ctx.intent = isAgent ? .prompt : .dictate
         guard let pid = app?.processIdentifier, AXIsProcessTrusted() else { return ctx }

@@ -51,7 +51,7 @@ final class ModelDownloader: NSObject, URLSessionDataDelegate {
     /// Check now; pull if missing. Safe to call often.
     func ensure(config: Config) {
         self.config = config
-        guard config.cleanupEnabled, config.cleanupProvider != "claude" else { return }
+        guard config.cleanupEnabled, config.cleanupProvider != .claude else { return }
         switch phase {
         case .checking, .pulling: return                 // already on it
         case .waiting(_, let retry): retry.invalidate()  // check now instead of in a minute

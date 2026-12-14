@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-enum Language: String {
+enum Language: String, Codable {
     case english = "en"
     case spanish = "es"
 
@@ -9,21 +9,45 @@ enum Language: String {
 }
 
 /// A global shortcut: a Carbon key code, Carbon modifier flags, and how to show it (e.g. "⌃⌥E").
+/// The quick key. Stored by its raw value, as before.
+enum TriggerKey: String, Codable, CaseIterable {
+    case rightOption, globe, rightCommand
+
+    var keyCode: Int {
+        switch self {
+        case .globe: 0x3F          // kVK_Function
+        case .rightCommand: 0x36   // kVK_RightCommand
+        case .rightOption: 0x3D    // kVK_RightOption
+        }
+    }
+    var label: String {
+        switch self {
+        case .globe: "🌐"
+        case .rightCommand: "Right ⌘"
+        case .rightOption: "Right ⌥"
+        }
+    }
+}
+
+/// Where cleanup runs.
+enum CleanupProvider: String, Codable {
+    /// Ollama on this Mac.
+    case ollama
+    /// Anthropic's API (needs a key).
+    case claude
+}
+
+/// When dictations to an AI agent get "Done means:" criteria.
+enum PromptMode: String, Codable {
+    case off
+    /// In the apps listed in promptApps.
+    case auto
+    case always
+}
+
 extension Config {
-    var triggerKeyCode: Int {
-        switch triggerKey {
-        case "globe": return 0x3F        // kVK_Function
-        case "rightCommand": return 0x36 // kVK_RightCommand
-        default: return 0x3D             // kVK_RightOption
-        }
-    }
-    var triggerKeyLabel: String {
-        switch triggerKey {
-        case "globe": return "🌐"
-        case "rightCommand": return "Right ⌘"
-        default: return "Right ⌥"
-        }
-    }
+    var triggerKeyCode: Int { triggerKey.keyCode }
+    var triggerKeyLabel: String { triggerKey.label }
 }
 
 struct Shortcut: Codable, Equatable {
@@ -46,7 +70,7 @@ struct Config: Codable {
     /// Clean up the transcript with a language model (local Ollama by default, or Claude).
     var cleanupEnabled = true
     /// "ollama" (free, runs on this Mac) or "claude" (needs a key in the Keychain).
-    var cleanupProvider = "ollama"
+    var cleanupProvider = CleanupProvider.ollama
     var ollamaURL = "http://localhost:11434"
     /// An "instruct" model: the "thinking" editions reason before every answer and are far too slow.
     var ollamaModel = "qwen3-vl:4b-instruct"
@@ -63,7 +87,7 @@ struct Config: Codable {
     /// A modifier key alone dictates in the last language used.
     var useGlobeKey = true
     /// "rightOption", "globe" or "rightCommand".
-    var triggerKey = "rightOption"
+    var triggerKey = TriggerKey.rightOption
     /// How long the trigger key must be held alone before listening starts, in milliseconds.
     var triggerDelayMs = 180
     /// "new paragraph", "nueva línea"… said between sentences become breaks.
@@ -73,11 +97,11 @@ struct Config: Codable {
     var styleNoOpeningMarks = true
     /// Prompt mode: when dictating to an AI agent, a task gets "Done means:" criteria.
     /// "auto" (only in the apps below), "always" or "off".
-    var promptMode = "off"
+    var promptMode = PromptMode.off
     var promptApps = ["com.anthropic.claudefordesktop", "com.cmuxterm.app", "com.apple.Terminal",
                       "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
                       "com.todesktop.230313mzl4w4u92", "com.microsoft.VSCode"]
-    var lastLanguage = "en"
+    var lastLanguage = Language.english
     /// Apple's voice processing (as in FaceTime): echo cancellation and background-noise suppression;
     /// also makes macOS offer Mic Mode (Voice Isolation) for Cachai.
     var reduceNoise = false
@@ -101,7 +125,7 @@ struct Config: Codable {
         authStyle = try c.decodeIfPresent(String.self, forKey: .authStyle) ?? d.authStyle
         keychainService = try c.decodeIfPresent(String.self, forKey: .keychainService) ?? d.keychainService
         cleanupEnabled = try c.decodeIfPresent(Bool.self, forKey: .cleanupEnabled) ?? d.cleanupEnabled
-        cleanupProvider = try c.decodeIfPresent(String.self, forKey: .cleanupProvider) ?? d.cleanupProvider
+        cleanupProvider = (try? c.decodeIfPresent(CleanupProvider.self, forKey: .cleanupProvider)) ?? d.cleanupProvider
         ollamaURL = try c.decodeIfPresent(String.self, forKey: .ollamaURL) ?? d.ollamaURL
         ollamaModel = try c.decodeIfPresent(String.self, forKey: .ollamaModel) ?? d.ollamaModel
         sendScreenshot = try c.decodeIfPresent(Bool.self, forKey: .sendScreenshot) ?? d.sendScreenshot
@@ -112,14 +136,14 @@ struct Config: Codable {
         englishShortcut = try c.decodeIfPresent(Shortcut.self, forKey: .englishShortcut) ?? d.englishShortcut
         learnFromEdits = try c.decodeIfPresent(Bool.self, forKey: .learnFromEdits) ?? d.learnFromEdits
         useGlobeKey = try c.decodeIfPresent(Bool.self, forKey: .useGlobeKey) ?? d.useGlobeKey
-        triggerKey = try c.decodeIfPresent(String.self, forKey: .triggerKey) ?? d.triggerKey
+        triggerKey = (try? c.decodeIfPresent(TriggerKey.self, forKey: .triggerKey)) ?? d.triggerKey
         triggerDelayMs = try c.decodeIfPresent(Int.self, forKey: .triggerDelayMs) ?? d.triggerDelayMs
         formatCommands = try c.decodeIfPresent(Bool.self, forKey: .formatCommands) ?? d.formatCommands
         styleNoEmDashes = try c.decodeIfPresent(Bool.self, forKey: .styleNoEmDashes) ?? d.styleNoEmDashes
         styleNoOpeningMarks = try c.decodeIfPresent(Bool.self, forKey: .styleNoOpeningMarks) ?? d.styleNoOpeningMarks
-        promptMode = try c.decodeIfPresent(String.self, forKey: .promptMode) ?? d.promptMode
+        promptMode = (try? c.decodeIfPresent(PromptMode.self, forKey: .promptMode)) ?? d.promptMode
         promptApps = try c.decodeIfPresent([String].self, forKey: .promptApps) ?? d.promptApps
-        lastLanguage = try c.decodeIfPresent(String.self, forKey: .lastLanguage) ?? d.lastLanguage
+        lastLanguage = (try? c.decodeIfPresent(Language.self, forKey: .lastLanguage)) ?? d.lastLanguage
         reduceNoise = try c.decodeIfPresent(Bool.self, forKey: .reduceNoise) ?? d.reduceNoise
         inputDeviceUID = try c.decodeIfPresent(String.self, forKey: .inputDeviceUID) ?? d.inputDeviceUID
         keepMicReady = try c.decodeIfPresent(Bool.self, forKey: .keepMicReady) ?? d.keepMicReady

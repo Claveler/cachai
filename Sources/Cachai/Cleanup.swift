@@ -14,7 +14,7 @@ enum Cleanup {
     static func run(raw: String, language: Language, context: TargetContext,
                     glossary: Glossary, config: Config) async throws -> String {
         let cleaned: String
-        if config.cleanupProvider == "claude" {
+        if config.cleanupProvider == .claude {
             guard let key = Store.readAPIKey(service: config.keychainService) else {
                 throw Failure(message: "No Claude key in Keychain (\(config.keychainService))")
             }
@@ -80,7 +80,7 @@ enum Cleanup {
 
     /// Loads the local model into memory ahead of the first dictation, so that one isn't slow.
     static func warmUp(config: Config) {
-        guard config.cleanupEnabled, config.cleanupProvider != "claude",
+        guard config.cleanupEnabled, config.cleanupProvider != .claude,
               let url = URL(string: config.ollamaURL + "/api/generate") else { return }
         var request = URLRequest(url: url, timeoutInterval: 120)
         request.httpMethod = "POST"

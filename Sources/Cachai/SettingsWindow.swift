@@ -238,9 +238,9 @@ struct ShortcutsTab: View {
             Section {
                 Toggle("One key for the last language used", isOn: $model.config.useGlobeKey)
                 Picker("Key", selection: $model.config.triggerKey) {
-                    Text("Right ⌥ Option").tag("rightOption")
-                    Text("🌐 Globe (fn)").tag("globe")
-                    Text("Right ⌘ Command").tag("rightCommand")
+                    Text("Right ⌥ Option").tag(TriggerKey.rightOption)
+                    Text("🌐 Globe (fn)").tag(TriggerKey.globe)
+                    Text("Right ⌘ Command").tag(TriggerKey.rightCommand)
                 }
                 .disabled(!model.config.useGlobeKey)
                 LabeledContent("Hold to talk after") {
@@ -256,7 +256,7 @@ struct ShortcutsTab: View {
             } header: {
                 Text("Quick key")
             } footer: {
-                Text(model.config.triggerKey == "globe"
+                Text(model.config.triggerKey == .globe
                      ? "Shorter starts sooner. Set System Settings › Keyboard › \"Press 🌐 key to\" to Do Nothing."
                      : "Only for holding the key: how long a hold takes to count as talking. A tap starts right away. Longer keeps ⌥ combos (ñ, é) safe.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -575,11 +575,11 @@ struct CleanupTab: View {
             }
             Section("Where it runs") {
                 Picker("Engine", selection: $model.config.cleanupProvider) {
-                    Text("On this Mac (free, private)").tag("ollama")
-                    Text("Claude (needs a key)").tag("claude")
+                    Text("On this Mac (free, private)").tag(CleanupProvider.ollama)
+                    Text("Claude (needs a key)").tag(CleanupProvider.claude)
                 }
                 .pickerStyle(.radioGroup)
-                if model.config.cleanupProvider == "claude" {
+                if model.config.cleanupProvider == .claude {
                     Picker("Model", selection: $model.config.model) {
                         ForEach(claudeModels + (claudeModels.contains(model.config.model) ? [] : [model.config.model]), id: \.self) { Text($0) }
                     }
@@ -630,17 +630,17 @@ struct PromptTab: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Prompt mode", isOn: Binding(get: { model.config.promptMode != "off" },
-                                                    set: { model.config.promptMode = $0 ? "auto" : "off" }))
-                if model.config.promptMode != "off" {
+                Toggle("Prompt mode", isOn: Binding(get: { model.config.promptMode != .off },
+                                                    set: { model.config.promptMode = $0 ? .auto : .off }))
+                if model.config.promptMode != .off {
                     Picker("Use it", selection: $model.config.promptMode) {
-                        Text("In these apps").tag("auto")
-                        Text("Everywhere").tag("always")
+                        Text("In these apps").tag(PromptMode.auto)
+                        Text("Everywhere").tag(PromptMode.always)
                     }
                 }
                 Text("A task (\"fix the login bug\") gets a \"Done means:\" list of 2 to 3 checkable criteria, so the agent knows when it's finished. Questions, answers and approvals stay as they are.")
                     .font(.callout).foregroundStyle(.secondary)
-                if model.config.promptMode == "auto" {
+                if model.config.promptMode == .auto {
                     // Apps not installed stay in the list (they work once installed) but aren't shown.
                     ForEach(model.config.promptApps.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil },
                             id: \.self) { id in
