@@ -170,6 +170,8 @@ enum Learning {
     static func fixes(pasted: String, final: String) -> [(String, String)]? {
         let a = tokens(pasted), b = tokens(final)
         guard !a.isEmpty, !b.isEmpty, normJoin(a) != normJoin(b) else { return nil }
+        // Several non-words that weren't in the paste: a garbled reading, not the user typing.
+        if garbled(added: Set(b.map(norm)).subtracting(a.map(norm))) { return nil }
         var spans = mergeNearby(dropMoves(replaceSpans(a, b), a, b))
         let changed = spans.reduce(0) { $0 + max($1.a.count, $1.b.count) }
         // A fix, not a rewrite: at most half of the words, and at most 12 of them.
@@ -186,6 +188,9 @@ enum Learning {
 
         var out: [(String, String)] = []
         for var s in spans {
+            // Three or more words added in one place without replacing any: the user wrote more
+            // (or the reading caught nearby text), not a misheard word put right.
+            if s.a.isEmpty && s.b.count >= 3 { continue }
             // Only added or only removed words: keep a neighbouring word so the fix has an anchor.
             if s.a.isEmpty || s.b.isEmpty {
                 if s.a.lowerBound > 0 && s.b.lowerBound > 0 {
@@ -196,7 +201,10 @@ enum Learning {
             }
             guard (1...6).contains(s.a.count), (1...6).contains(s.b.count) else { continue }
             let wrong = phrase(a[s.a]), right = repairMisreads(phrase(a[s.a]), phrase(b[s.b]))
+            // A fix lives inside one sentence; across a sentence end it's rewriting, or a lost line.
+            let crossesSentence = { (p: String) in p.range(of: #"[.!?]\s+\S"#, options: .regularExpression) != nil }
             guard !wrong.isEmpty, !right.isEmpty, wrong != right,
+                  !crossesSentence(wrong), !crossesSentence(right),
                   !looksMisread(wrong, right) else { continue }
             out.append((wrong, right))
         }
@@ -228,9 +236,22 @@ enum Learning {
         }.map { spans[$0] }
     }
 
+    /// Two or more new words that aren't real words (and aren't glossary terms).
+    static func garbled(added: Set<String>) -> Bool {
+        let g = Glossary.load()
+        let terms = Set((g.both + g.english + g.spanish).map { $0.lowercased() })
+        let odd = added.filter { $0.count >= 2 && !terms.contains($0.lowercased()) && hasMisspelling($0) }
+        return odd.count >= 2
+    }
+
     /// Words joined, with the punctuation at the phrase's two ends stripped (inside kept).
     private static func phrase(_ words: ArraySlice<String>) -> String {
-        words.joined(separator: " ").trimmingCharacters(in: .punctuationCharacters.union(.symbols).union(.whitespaces))
+        let joined = words.joined(separator: " ")
+        var p = joined.trimmingCharacters(in: .punctuationCharacters.union(.symbols).union(.whitespaces))
+        // An abbreviation keeps its last dot: "B.C." stays "B.C.", not "B.C".
+        if p.contains("."), let last = words.last, let lastWord = last.split(separator: ".").last,
+           lastWord.count <= 2, joined.hasPrefix(p), joined.dropFirst(p.count).hasPrefix(".") { p += "." }
+        return p
     }
 
     /// Same words, case included (punctuation and spacing ignored).
@@ -273,6 +294,9 @@ enum Learning {
                 .map { c -> Character in ["0": "o", "1": "l", "i": "l", "5": "s"][c] ?? c }
         }
         if wrong.lowercased() != right.lowercased(), String(fold(wrong)) == String(fold(right)) { return true }
+        // A lowercase word turned capitalized and one letter off ("for" → "Tor"): a misread letter.
+        if wrong.first?.isLowercase == true, right.first?.isUppercase == true, !wrong.contains(" "),
+           ScreenText.distance(wrong.lowercased(), right.lowercased()) == 1 { return true }
         guard !hasMisspelling(wrong), hasMisspelling(right) else { return false }
         let squash = { (s: String) in s.filter { !$0.isWhitespace } }
         if squash(wrong) == squash(right) {
@@ -475,14 +499,23 @@ final class EditWatcher {
         Learning.log("\(w.appName): sent")
         let pid = w.pid, pasted = w.pasted
         Task.detached(priority: .userInitiated) { [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
-            let lines = await ScreenText.windowLines(pid: pid, accurate: true)
-            let match = ScreenText.find(pasted, in: lines)
+            // Two readings that agree, like while watching: one read can catch the screen mid-redraw
+            // ("better fretboard" read as "oetter tretooard").
+            var reads: [String] = []
+            for wait in [400, 500] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                let match = ScreenText.find(pasted, in: await ScreenText.windowLines(pid: pid, accurate: true))
+                if let match, match.coverage >= 0.4 {
+                    reads.append(match.text)
+                    Learning.log("\(w.appName): read after send \(String(format: "%.2f", match.coverage)) \"\(match.text.prefix(80))\"")
+                }
+            }
             await MainActor.run {
                 guard let self, self.current === w else { return }
-                if let match, match.coverage >= 0.4 {
-                    Learning.log("\(w.appName): read after send \(String(format: "%.2f", match.coverage)) \"\(match.text.prefix(80))\"")
-                    w.phase = .sending(agreed: match.text)
+                if reads.count == 2, Learning.sameWords(reads[0], reads[1]) {
+                    w.phase = .sending(agreed: reads[1])
+                } else if !reads.isEmpty {
+                    Learning.log("\(w.appName): readings after send disagree, keeping the one before")
                 }
                 self.finish(w, "after send")
             }
