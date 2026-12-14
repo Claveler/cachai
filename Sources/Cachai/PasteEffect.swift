@@ -30,11 +30,20 @@ enum PasteEffect {
             Task.detached(priority: .userInitiated) {
                 let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "?"
                 log("paste in \(appName): \"\(text.prefix(60))\"")
-                guard let snap = await ScreenText.windowSnapshot(pid: pid, accurate: true) else { log("no capture"); return }
-                log("captured window \(Int(snap.bounds.width))x\(Int(snap.bounds.height)) at \(Int(snap.bounds.minX)),\(Int(snap.bounds.minY))")
-                let found = ScreenText.find(text, in: snap.lines)
-                log(found.map { "match \($0.coverage) at \($0.rect): \"\($0.text)\"" } ?? "no match in \(snap.lines.count) lines; bottom lines: " + snap.lines.sorted { $0.rect.minY < $1.rect.minY }.prefix(4).map(\.text).joined(separator: " | "))
-                guard let match = found, match.coverage >= 0.5 else { return }
+                // Some apps (WhatsApp) draw pasted text a little later: look again, up to 3 times.
+                var snapshot: ScreenText.Snapshot?
+                var found: ScreenText.Match?
+                for attempt in 1...3 {
+                    guard let snap = await ScreenText.windowSnapshot(pid: pid, accurate: true) else { log("no capture"); return }
+                    snapshot = snap
+                    log("attempt \(attempt): window \(Int(snap.bounds.width))x\(Int(snap.bounds.height)) at \(Int(snap.bounds.minX)),\(Int(snap.bounds.minY))")
+                    found = ScreenText.find(text, in: snap.lines)
+                    if let f = found, f.coverage >= 0.5 { break }
+                    log("no match in \(snap.lines.count) lines; bottom lines: " + snap.lines.sorted { $0.rect.minY < $1.rect.minY }.prefix(4).map(\.text).joined(separator: " | "))
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                }
+                guard let snap = snapshot, let match = found, match.coverage >= 0.5 else { return }
+                log("match \(match.coverage) at \(match.rect): \"\(match.text)\"")
                 let rect = match.rect.insetBy(dx: -3, dy: -3)
                 let (mask, lightBackground) = letterMask(of: rect, in: snap)
                 log("mask \(mask != nil), light background \(lightBackground)")
