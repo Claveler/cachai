@@ -311,6 +311,8 @@ final class EditWatcher {
     /// Readings in a row that agree and differ from the paste: the edit is done at 3 (about 4.5 s).
     private var settled = 0
     private var reading = false
+    /// Listens for Return in the watched app: the message was sent, so the edit is final.
+    private var keyMonitor: Any?
 
     func watch(app: NSRunningApplication?, before: String, raw: String, pasted: String) {
         finish()
@@ -326,6 +328,14 @@ final class EditWatcher {
         misses = 0
         settled = 0
         Learning.log("\(appName): watching \"\(pasted.prefix(60))\"")
+        // Return (or ⌘Return) in that app sends the message: decide right away. ⇧Return is a new line.
+        // Only key codes are looked at, only while this watch lasts, and nothing is recorded.
+        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.keyCode == 36 || event.keyCode == 76,
+                  !event.modifierFlags.contains(.shift),
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == self.pid else { return }
+            self.sent()
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.tick() }
     }
 
@@ -370,9 +380,39 @@ final class EditWatcher {
         }
     }
 
+    /// The user pressed Return: read the text once more (it may have moved, into the chat or the
+    /// terminal's history, but it is still on screen), take that as the final version and decide.
+    private func sent() {
+        guard timer != nil else { return }
+        timer?.invalidate()
+        timer = nil
+        removeKeyMonitor()
+        Learning.log("\(appName): sent")
+        let pid = self.pid, pasted = self.pasted
+        Task.detached(priority: .userInitiated) { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            let lines = await ScreenText.windowLines(pid: pid, accurate: true)
+            let match = ScreenText.find(pasted, in: lines)
+            await MainActor.run {
+                guard let self else { return }
+                if let match, match.coverage >= 0.4 {
+                    Learning.log("\(self.appName): read after send \(String(format: "%.2f", match.coverage)) \"\(match.text.prefix(80))\"")
+                    self.agreed = match.text
+                }
+                self.finish()
+            }
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+    }
+
     private func finish() {
         timer?.invalidate()
         timer = nil
+        removeKeyMonitor()
         guard let final = agreed?.trimmingCharacters(in: .whitespacesAndNewlines) else {
             Learning.log("\(appName): stopped without a steady reading")
             return
