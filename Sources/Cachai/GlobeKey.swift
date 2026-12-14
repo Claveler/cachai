@@ -9,23 +9,29 @@ import Carbon
 final class GlobeKey {
     /// Which key triggers: kVK_RightOption, kVK_Function or kVK_RightCommand.
     var keyCode = kVK_RightOption
-    var onCombo: () -> Void = {}      // another key pressed while held after recording started
-    var onKeyDown: () -> Void = {}    // the key went down alone: a chance to start the microphone early
-    var onAbort: () -> Void = {}      // it turned out to be a combo (⌥N) before anything started
-    var onHoldStart: () -> Void = {}   // Fn held: start recording (hold mode)
-    var onRelease: () -> Void = {}     // Fn released after onHoldStart
-    var onTap: () -> Void = {}         // Fn tapped alone
-    var enabled = true
-
-    private var monitors: [Any] = []
-    private var downAt: Date?
-    /// Shift was held when the key went down: edit the selection instead of dictating.
-    private(set) var withShift = false
-    private var otherKeyPressed = false
-    private var holding = false
-    private var pending: DispatchWorkItem?
-    /// How long Fn must be held alone before recording starts.
+    var onKeyDown: () -> Void = {}                 // went down alone: a chance to start the microphone early
+    var onHoldStart: (_ shift: Bool) -> Void = { _ in }   // held alone long enough: start recording (hold mode)
+    var onRelease: () -> Void = {}                 // released after onHoldStart
+    var onTap: (_ shift: Bool) -> Void = { _ in }  // tapped alone
+    var onCombo: () -> Void = {}                   // another key pressed while held, after recording started
+    var onAbort: () -> Void = {}                   // released after a combo (⌥N): nothing to do but tidy up
+    /// Switching it off mid-press forgets the press, so the next one starts clean.
+    var enabled = true { didSet { if !enabled { reset() } } }
+    /// How long the key must be held alone before recording starts.
     var holdDelay: TimeInterval = 0.18
+
+    /// One press of the key, from down to up. Shift held at the press means "edit the selection".
+    private enum Press {
+        case up
+        /// Down alone; recording starts when `hold` fires, unless another key or the release comes first.
+        case waiting(shift: Bool, hold: DispatchWorkItem)
+        /// Held alone past the delay: recording in hold mode.
+        case holding
+        /// Another key went down with it (⌥N for ñ): the user is typing, not dictating.
+        case combo
+    }
+    private var press = Press.up
+    private var monitors: [Any] = []
 
     func install() {
         let flags: (NSEvent) -> Void = { [weak self] in self?.flagsChanged($0) }
@@ -38,36 +44,38 @@ final class GlobeKey {
 
     private func flagsChanged(_ event: NSEvent) {
         guard enabled, Int(event.keyCode) == keyCode else { return }
-        let fnDown: Bool
+        let down: Bool
         switch keyCode {
-        case kVK_Function: fnDown = event.modifierFlags.contains(.function)
-        case kVK_RightCommand: fnDown = event.modifierFlags.rawValue & UInt(NX_DEVICERCMDKEYMASK) != 0
-        default: fnDown = event.modifierFlags.rawValue & UInt(NX_DEVICERALTKEYMASK) != 0
+        case kVK_Function: down = event.modifierFlags.contains(.function)
+        case kVK_RightCommand: down = event.modifierFlags.rawValue & UInt(NX_DEVICERCMDKEYMASK) != 0
+        default: down = event.modifierFlags.rawValue & UInt(NX_DEVICERALTKEYMASK) != 0
         }
-        if fnDown && downAt == nil {
-            downAt = Date()
-            withShift = event.modifierFlags.contains(.shift)
-            otherKeyPressed = false
+        switch (press, down) {
+        case (.up, true):
+            let shift = event.modifierFlags.contains(.shift)
+            let hold = DispatchWorkItem { [weak self] in self?.holdElapsed() }
+            press = .waiting(shift: shift, hold: hold)
             onKeyDown()
-            let work = DispatchWorkItem { [weak self] in
-                guard let self, self.downAt != nil, !self.otherKeyPressed else { return }
-                self.holding = true
-                self.onHoldStart()
-            }
-            pending = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: work)
-        } else if !fnDown, downAt != nil {
-            pending?.cancel()
-            downAt = nil
-            if holding {
-                holding = false
-                onRelease()
-            } else if !otherKeyPressed {
-                onTap()
-            } else {
-                onAbort()
-            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: hold)
+        case (.waiting(let shift, let hold), false):
+            hold.cancel()
+            press = .up
+            onTap(shift)
+        case (.holding, false):
+            press = .up
+            onRelease()
+        case (.combo, false):
+            press = .up
+            onAbort()
+        default:
+            break   // repeated down, or an up without a down (the press began while switched off)
         }
+    }
+
+    private func holdElapsed() {
+        guard case .waiting(let shift, _) = press else { return }
+        press = .holding
+        onHoldStart(shift)
     }
 
     /// Keys Cachai itself sends (the Cmd+C that copies a selection) aren't the user's combos.
@@ -75,13 +83,21 @@ final class GlobeKey {
     func ignoreKeys(for seconds: TimeInterval) { ignoreKeysUntil = Date().addingTimeInterval(seconds) }
 
     private func otherKey() {
-        guard downAt != nil, Date() > ignoreKeysUntil else { return }
-        otherKeyPressed = true
-        if holding {
-            holding = false        // ⌥N held a bit long: it was typing, not dictating
+        guard Date() > ignoreKeysUntil else { return }
+        switch press {
+        case .waiting(_, let hold):
+            hold.cancel()
+            press = .combo
+        case .holding:
+            press = .combo        // ⌥N held a bit long: it was typing, not dictating
             onCombo()
-        } else {
-            pending?.cancel()
+        case .up, .combo:
+            break
         }
+    }
+
+    private func reset() {
+        if case .waiting(_, let hold) = press { hold.cancel() }
+        press = .up
     }
 }

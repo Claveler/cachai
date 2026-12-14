@@ -87,10 +87,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, case .recording(_, .hold) = self.state else { return }
             self.cancel()   // silently: no toast, the user was typing (⌥N for ñ)
         }
-        globe.onHoldStart = { [weak self] in
+        globe.onHoldStart = { [weak self] shift in
             guard let self else { return }
             switch self.state {
-            case .idle: self.start(self.lastLanguage, mode: .hold, edit: self.globe.withShift)
+            case .idle: self.start(self.lastLanguage, mode: .hold, edit: shift)
             case .recording(_, .toggle): self.finish()
             default: break
             }
@@ -99,10 +99,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             self.shortcutReleased(self.lastLanguage)
         }
-        globe.onTap = { [weak self] in
+        globe.onTap = { [weak self] shift in
             guard let self else { return }
             switch self.state {
-            case .idle: self.start(self.lastLanguage, mode: .toggle, edit: self.globe.withShift)
+            case .idle: self.start(self.lastLanguage, mode: .toggle, edit: shift)
             case .recording: self.finish()
             case .processing: NSSound.beep()
             }
