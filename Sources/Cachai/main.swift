@@ -694,6 +694,18 @@ if let t = ProcessInfo.processInfo.environment["CACHAI_STYLE_TEST"] {
     exit(0)
 }
 
+// Test: CACHAI_TOAST_TEST=1 shows a "Noticed your edit" toast (nothing is saved unless a button is pressed).
+if ProcessInfo.processInfo.environment["CACHAI_TOAST_TEST"] == "1" {
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    DispatchQueue.main.async {
+        LearnToast.show(Learning.Outcome(noticed: [LearnedFix(wrong: "clock", right: "Claude", count: 1, lastSeen: Date())]),
+                        correctionFinal: "")
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 6) { exit(0) }
+    NSApp.run()
+}
+
 // Test: CACHAI_FORMAT_TEST="text" prints the text after spoken formatting commands, and exits.
 if let t = ProcessInfo.processInfo.environment["CACHAI_FORMAT_TEST"] {
     print(FormatCommands.apply(t).replacingOccurrences(of: "\n", with: "⏎"))

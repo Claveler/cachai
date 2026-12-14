@@ -8,6 +8,7 @@ final class LearnToastModel: ObservableObject {
     @Published var fix: LearnedFix?
     @Published var more = 0
     var onUndo: () -> Void = {}
+    var onLearnNow: () -> Void = {}
 }
 
 struct LearnToastView: View {
@@ -41,10 +42,21 @@ struct LearnToastView: View {
             Button("Undo", action: model.onUndo)
                 .modifier(GlassButton(prominent: false))
                 .help("Forget this fix")
+            if !model.learned {
+                Button(action: model.onLearnNow) {
+                    Text("Learn now")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Capsule().fill(accent))
+                }
+                .buttonStyle(.plain)
+                    .help("Apply this fix from now on, without waiting to see it again")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .frame(width: 440)
+        .frame(width: model.learned ? 440 : 520)
         .modifier(FallbackBackground())
     }
 
@@ -72,6 +84,17 @@ enum LearnToast {
             SettingsWindow.model.learned = Learning.loadFixes()
             hide()
         }
+        model.onLearnNow = {
+            let promoted = Learning.promote(all)
+            SettingsWindow.model.learned = Learning.loadFixes()
+            // Show the confirmation ("Learned from your edit") for a moment, then go.
+            if let first = promoted.first { model.fix = first }
+            model.learned = true
+            hideWork?.cancel()
+            let work = DispatchWorkItem { hide() }
+            hideWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+        }
         let panel = self.panel ?? make()
         self.panel = panel
         let size = host?.fittingSize ?? NSSize(width: 440, height: 70)
@@ -91,7 +114,8 @@ enum LearnToast {
         }
         let work = DispatchWorkItem { hide() }
         hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5.5, execute: work)
+        // A little longer when there's a choice to make (Learn now).
+        DispatchQueue.main.asyncAfter(deadline: .now() + (model.learned ? 5.5 : 8), execute: work)
     }
 
     static func hide() {

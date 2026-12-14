@@ -96,6 +96,15 @@ enum Learning {
         var isEmpty: Bool { noticed.isEmpty && learned.isEmpty }
     }
 
+    /// "Learn now" from the toast: make fixes seen once into rules straight away.
+    static func promote(_ fixes: [LearnedFix]) -> [LearnedFix] {
+        let ids = Set(fixes.map(\.id))
+        var all = loadFixes()
+        for i in all.indices where ids.contains(all[i].id) { all[i].count = max(all[i].count, 2) }
+        saveFixes(all)
+        return all.filter { ids.contains($0.id) }
+    }
+
     /// Undo from the toast: forget these fixes and the correction they came from.
     static func forget(_ fixes: [LearnedFix], correctionFinal: String) {
         let ids = Set(fixes.map(\.id))
