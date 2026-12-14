@@ -16,10 +16,7 @@ final class LivePreview {
 
     static var authorized: Bool { SFSpeechRecognizer.authorizationStatus() == .authorized }
 
-    /// Languages already warned about since launch.
-    private static var warned: Set<Language> = []
-
-    /// Returns why live words are unavailable, or nil when they started (or it was already said).
+    /// Returns why live words are unavailable, or nil when they started.
     func start(language: Language, hints: [String]) -> String? {
         guard Self.authorized else { return "Live words need Speech Recognition permission" }
         let locales = language == .english ? ["en-US", "en-GB"] : ["es-CL", "es-US", "es-MX", "es-ES"]
@@ -27,10 +24,7 @@ final class LivePreview {
             .compactMap({ SFSpeechRecognizer(locale: Locale(identifier: $0)) })
             .first(where: { $0.isAvailable && $0.supportsOnDeviceRecognition })
         else {
-            // Say it once per launch: after that the bar just shows no live words, quietly.
-            guard !Self.warned.contains(language) else { return nil }
-            Self.warned.insert(language)
-            return "No live \(language.displayName) words yet (still downloading?)"
+            return "No live words: add \(language.displayName) in Keyboard › Dictation"
         }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
