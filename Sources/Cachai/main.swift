@@ -4,29 +4,42 @@ import Carbon
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum Mode { case hold, toggle }
+    /// What one dictation knows while the microphone is on.
+    private struct Recording {
+        var language: Language
+        var mode: Mode
+        /// The app, field and selection at the start: where the text goes.
+        let context: TargetContext
+        /// The screenshot for cleanup, taken in the background while the user talks.
+        let screenshot: Task<Data?, Never>?
+        /// Live words heard before a language switch, kept in front of the new language's words.
+        var previewPrefix = ""
+    }
+    /// The dictation, start to paste. Everything that only makes sense in one state lives in it,
+    /// and `stateChanged` keeps the icon, the Esc/Return keys and the menu bar click in step.
     private enum State {
         case idle
-        case recording(Language, Mode)
-        case processing
+        case recording(Recording)
+        /// Whisper and cleanup are running. A result is pasted only while this id is still current:
+        /// Cancel goes back to idle, so a late result finds a different state and is dropped.
+        case processing(id: UUID)
+
+        var kind: Int { switch self { case .idle: 0; case .recording: 1; case .processing: 2 } }
     }
 
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
-    private var state: State = .idle
+    private var state: State = .idle {
+        didSet { if state.kind != oldValue.kind { stateChanged(from: oldValue) } }
+    }
     /// A learning toast that arrived mid-dictation: shown once the dictation is over.
     private var pendingToast: (Learning.Outcome, String)?
     private var config = Store.loadConfig()
     private let recorder = Recorder()
     private let preview = LivePreview()
     private let overlay = Overlay()
-    private var context: TargetContext?
-    private var screenshotTask: Task<Data?, Never>?
     private var lastResult: String?
     private var lastNote: String?
-    /// Identifies the dictation being processed; Cancel clears it so a late result is dropped.
-    private var processingID: UUID?
-    /// Live words heard before a language switch, kept in front of the new language's words.
-    private var previewPrefix = ""
     /// The last app the user was in that isn't Cachai: where a Dock-started dictation pastes.
     private var lastExternalApp: NSRunningApplication?
     private var lastLanguage: Language = .english {
@@ -40,7 +53,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Voice level for the living logo: rises with each loud buffer, decays between them.
     private var iconLevel: CGFloat = 0
     private var iconTimer: Timer?
-    private var iconMode: Icon = .idle
     private let dockImage = NSImageView()
 
     private let hotKeyEnglish: UInt32 = 1
@@ -84,14 +96,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.recorder.release()
         }
         globe.onCombo = { [weak self] in
-            guard let self, case .recording(_, .hold) = self.state else { return }
+            guard let self, case .recording(let r) = self.state, r.mode == .hold else { return }
             self.cancel()   // silently: no toast, the user was typing (⌥N for ñ)
         }
         globe.onHoldStart = { [weak self] shift in
             guard let self else { return }
             switch self.state {
             case .idle: self.start(self.lastLanguage, mode: .hold, edit: shift)
-            case .recording(_, .toggle): self.finish()
+            case .recording(let r) where r.mode == .toggle: self.finish()
             default: break
             }
         }
@@ -204,16 +216,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func shortcutPressed(_ language: Language) {
         switch state {
         case .idle: start(language, mode: .hold)
-        case .recording(_, .toggle): finish()
+        case .recording(let r) where r.mode == .toggle: finish()
         default: NSSound.beep()
         }
     }
 
     private func shortcutReleased(_ language: Language) {
         // Either shortcut's release ends a hold (the language may have been switched in the bar).
-        guard case .recording(let lang, .hold) = state else { return }
+        guard case .recording(var r) = state, r.mode == .hold else { return }
         if let started = recorder.startedAt, Date().timeIntervalSince(started) < tapThreshold {
-            state = .recording(lang, .toggle)   // it was a tap: keep recording until the next press
+            r.mode = .toggle   // it was a tap: keep recording until the next press
+            state = .recording(r)
         } else {
             finish()
         }
@@ -281,13 +294,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ctx.editSelection = selection
             ctx.promptMode = false
         }
-        context = ctx
         FallbackBackground.tintOpacity = min(max(config.overlayTint, 0), 1)
         LearnToast.hide()   // a new dictation takes the spot
         overlay.show(language: language, promptMode: ctx.promptMode && config.cleanupEnabled, editing: ctx.editSelection != nil,
                      on: TargetContext.screen(of: ctx.app))
         Timing.mark("show bar")
-        previewPrefix = ""
         startPreview(language)
         Timing.mark("start live words")
         let preview = self.preview, overlay = self.overlay
@@ -307,17 +318,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSSound(named: "Basso")?.play()
             return
         }
-        state = .recording(language, mode)
-        setIcon(.recording)
+        let app = ctx.app
+        let screenshot = config.cleanupEnabled && config.sendScreenshot
+            ? Task { await TargetContext.screenshot(of: app) } : nil
+        state = .recording(Recording(language: language, mode: mode, context: ctx, screenshot: screenshot))
         if config.playSounds { NSSound(named: "Tink")?.play() }
         Timing.mark("ready")
+    }
 
-        if config.cleanupEnabled && config.sendScreenshot {
-            let app = ctx.app
-            screenshotTask = Task { await TargetContext.screenshot(of: app) }
-        } else {
-            screenshotTask = nil
+    /// Side effects that belong to a state, applied on the way in and out of it.
+    private func stateChanged(from old: State) {
+        if case .recording = old { unregisterSessionKeys() }
+        switch state {
+        case .idle:
+            setIcon(.idle)
+            statusItem.button?.action = nil
+            statusItem.menu = menu
+            if let (outcome, final) = pendingToast {
+                pendingToast = nil
+                // After the bar and the paste effect have gone.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    guard let self, case .idle = self.state else { return }
+                    LearnToast.show(outcome, correctionFinal: final)
+                }
+            }
+        case .recording:
+            setIcon(.recording)
+            registerSessionKeys()
+        case .processing:
+            setIcon(.processing)
         }
+    }
+
+    private func unregisterSessionKeys() {
+        HotKeyCenter.shared.unregister(id: hotKeyEscape)
+        HotKeyCenter.shared.unregister(id: hotKeyReturn)
+        HotKeyCenter.shared.unregister(id: hotKeyEnter)
+    }
+
+    private func registerSessionKeys() {
         HotKeyCenter.shared.register(id: hotKeyEscape, keyCode: kVK_Escape, modifiers: 0,
                                      pressed: { [weak self] in self?.cancel() })
         // Return (or the keypad's Enter) pastes now, like the Send button.
@@ -335,20 +374,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let problem = preview.start(language: language, hints: Glossary.load().previewHints(for: language))
         overlay.model.note = problem
         preview.onText = { [weak self] text in
-            guard let self, case .recording = self.state else { return }
-            let joined = self.previewPrefix.isEmpty ? text : self.previewPrefix + " " + text
+            guard let self, case .recording(let r) = self.state else { return }
+            let joined = r.previewPrefix.isEmpty ? text : r.previewPrefix + " " + text
             self.overlay.set(.listening, text: joined)
         }
     }
 
     /// From the bar's dropdown: the paste uses the new language; live words restart in it.
     private func switchLanguage(to language: Language) {
-        guard case .recording(let current, let mode) = state, current != language else { return }
-        state = .recording(language, mode)
+        guard case .recording(var r) = state, r.language != language else { return }
+        r.language = language
+        r.previewPrefix = overlay.model.text
+        state = .recording(r)
         lastLanguage = language
         overlay.model.language = language
         preview.stop()
-        previewPrefix = overlay.model.text
         startPreview(language)
     }
 
@@ -359,24 +399,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func cancel() {
         if case .processing = state {
             // Too late to stop Whisper, but the result will be dropped instead of pasted.
-            processingID = nil
             overlay.hide()
             backToIdle(note: "Cancelled")
             return
         }
-        guard case .recording = state else { return }
+        guard case .recording(let r) = state else { return }
         recorder.cancel()
         preview.stop()
         overlay.hide()
-        screenshotTask?.cancel()
+        r.screenshot?.cancel()
         backToIdle(note: "Cancelled")
     }
 
     private func finish() {
-        guard case .recording(let language, _) = state, let ctxAtStart = context else { return }
-        HotKeyCenter.shared.unregister(id: hotKeyEscape)
-        HotKeyCenter.shared.unregister(id: hotKeyReturn)
-        HotKeyCenter.shared.unregister(id: hotKeyEnter)
+        guard case .recording(let r) = state else { return }
+        let language = r.language, ctxAtStart = r.context
         preview.stop()
         guard let (wav, seconds) = recorder.stop() else { overlay.hide(); backToIdle(note: nil); return }
         if seconds < 0.3 {
@@ -386,15 +423,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         overlay.set(.transcribing)
-        state = .processing
-        setIcon(.processing)
+        let id = UUID()
+        state = .processing(id: id)
         if config.playSounds { NSSound(named: "Pop")?.play() }
 
         let config = self.config
-        let shotTask = screenshotTask
+        let shotTask = r.screenshot
         let overlay = self.overlay
-        let id = UUID()
-        processingID = id
         let fake = ProcessInfo.processInfo.environment["CACHAI_FAKE_TRANSCRIPT"]   // for testing without a voice
         Task.detached(priority: .userInitiated) {
             var note: String?
@@ -417,7 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 final = snippet   // a snippet trigger: paste the saved text as is
             } else if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && config.cleanupEnabled {
                 let heardSoFar = raw
-                await MainActor.run { if self.processingID == id { overlay.set(.cleaning, text: heardSoFar) } }
+                await MainActor.run { if self.isProcessing(id) { overlay.set(.cleaning, text: heardSoFar) } }
                 var ctx = ctxAtStart
                 ctx.screenshotJPEG = await shotTask?.value
                 do {
@@ -436,8 +471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let heard = raw
             let finalNote = note
             await MainActor.run {
-                guard self.processingID == id else { return }   // cancelled while processing
-                self.processingID = nil
+                guard self.isProcessing(id) else { return }   // cancelled while processing
                 overlay.releaseFocus()   // keyboard back to the user's app before pasting
                 if !text.isEmpty {
                     Paster.paste(text, into: ctxAtStart.app)
@@ -465,25 +499,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func isProcessing(_ id: UUID) -> Bool {
+        if case .processing(let current) = state { return current == id }
+        return false
+    }
+
     private func backToIdle(note: String?) {
-        HotKeyCenter.shared.unregister(id: hotKeyEscape)
-        HotKeyCenter.shared.unregister(id: hotKeyReturn)
-        HotKeyCenter.shared.unregister(id: hotKeyEnter)
-        state = .idle
-        context = nil
-        screenshotTask = nil
-        if let (outcome, final) = pendingToast {
-            pendingToast = nil
-            // After the bar and the paste effect have gone.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                guard let self, case .idle = self.state else { return }
-                LearnToast.show(outcome, correctionFinal: final)
-            }
-        }
         lastNote = note
-        setIcon(.idle)
-        statusItem.button?.action = nil
-        statusItem.menu = menu
+        state = .idle
     }
 
     // MARK: Icon
@@ -491,7 +514,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum Icon { case idle, recording, processing }
 
     private func setIcon(_ icon: Icon) {
-        iconMode = icon
         iconTimer?.invalidate()
         iconTimer = nil
         if icon == .idle {
@@ -515,7 +537,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func animateIcon(t: TimeInterval) {
         let levels: [CGFloat]
         var barAlpha: CGFloat = 1
-        if iconMode == .recording {
+        if case .recording = state {
             let l = iconLevel
             iconLevel *= 0.82   // fast attack (from the audio), slow release
             let voice = [l * (0.7 + 0.3 * sin(t * 9)), l * (0.85 + 0.15 * sin(t * 7 + 1)), l * (0.7 + 0.3 * sin(t * 11 + 2))]
