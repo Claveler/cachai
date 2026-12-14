@@ -92,10 +92,5 @@ struct Glossary {
     - dale
     - acá
 
-    ## Style
-    - No em dashes. Use commas, colons or separate sentences.
-    - Spanish is Chilean: tú forms (puedes, tienes), never Argentine voseo (podés, tenés).
-    - Spanish in chat apps: only the closing ? or !, never the opening ¿ or ¡.
-    - Chat messages stay short and plain, like a person typing.
     """
 }

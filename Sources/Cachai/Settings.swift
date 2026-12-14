@@ -68,6 +68,9 @@ struct Config: Codable {
     var triggerDelayMs = 180
     /// "new paragraph", "nueva línea"… said between sentences become breaks.
     var formatCommands = true
+    /// Enforced style: applied to the final text by Cachai itself, every time.
+    var styleNoEmDashes = true
+    var styleNoOpeningMarks = true
     /// Prompt mode: when dictating to an AI agent, a task gets "Done means:" criteria.
     /// "auto" (only in the apps below), "always" or "off".
     var promptMode = "off"
@@ -112,6 +115,8 @@ struct Config: Codable {
         triggerKey = try c.decodeIfPresent(String.self, forKey: .triggerKey) ?? d.triggerKey
         triggerDelayMs = try c.decodeIfPresent(Int.self, forKey: .triggerDelayMs) ?? d.triggerDelayMs
         formatCommands = try c.decodeIfPresent(Bool.self, forKey: .formatCommands) ?? d.formatCommands
+        styleNoEmDashes = try c.decodeIfPresent(Bool.self, forKey: .styleNoEmDashes) ?? d.styleNoEmDashes
+        styleNoOpeningMarks = try c.decodeIfPresent(Bool.self, forKey: .styleNoOpeningMarks) ?? d.styleNoOpeningMarks
         promptMode = try c.decodeIfPresent(String.self, forKey: .promptMode) ?? d.promptMode
         promptApps = try c.decodeIfPresent([String].self, forKey: .promptApps) ?? d.promptApps
         lastLanguage = try c.decodeIfPresent(String.self, forKey: .lastLanguage) ?? d.lastLanguage

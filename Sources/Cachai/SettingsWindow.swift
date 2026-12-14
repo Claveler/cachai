@@ -22,6 +22,7 @@ final class SettingsModel: ObservableObject {
     @Published var search = ""
     @Published var snippets: [Snippet] = Snippets.load() { didSet { if snippets != oldValue { Snippets.save(snippets) } } }
     @Published var editingSnippet: UUID?
+    @Published var styleGuidance: String = Style.guidance() { didSet { if styleGuidance != oldValue { Style.saveGuidance(styleGuidance) } } }
     @Published var downloadLabel = ""
     @Published var learned: [LearnedFix] = Learning.loadFixes()
     @Published var microphones: [InputDevice] = AudioDevices.inputs()
@@ -87,7 +88,7 @@ extension Config: Equatable {
 }
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, permissions, shortcuts, microphone, snippets, cleanup, prompt, glossary
+    case general, permissions, shortcuts, microphone, snippets, cleanup, style, prompt, glossary
     var id: String { rawValue }
 
     var title: String {
@@ -98,6 +99,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .microphone: return "Microphone"
         case .snippets: return "Snippets"
         case .cleanup: return "Cleanup"
+        case .style: return "Writing Style"
         case .prompt: return "Prompt Mode"
         case .glossary: return "Glossary"
         }
@@ -111,6 +113,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .microphone: return "mic"
         case .snippets: return "text.badge.plus"
         case .cleanup: return "wand.and.stars"
+        case .style: return "textformat"
         case .prompt: return "text.badge.checkmark"
         case .glossary: return "character.book.closed"
         }
@@ -125,6 +128,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .microphone: return "noise voice isolation airpods headset mic mode"
         case .snippets: return "phrase paste saved text link signature template"
         case .cleanup: return "ollama claude model key screenshot engine"
+        case .style: return "em dash punctuation spanish chilean rules tone"
         case .prompt: return "agent done means terminal cmux"
         case .glossary: return "terms words learned edits heard as"
         }
@@ -133,7 +137,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     static let groups: [(String, [SettingsTab])] = [
         ("General", [.general, .permissions]),
         ("Dictation", [.shortcuts, .microphone, .snippets]),
-        ("Cleanup", [.cleanup, .prompt, .glossary]),
+        ("Cleanup", [.cleanup, .style, .prompt, .glossary]),
     ]
 }
 
@@ -180,6 +184,7 @@ struct SettingsView: View {
         case .microphone: MicrophoneTab(model: model)
         case .snippets: SnippetsTab(model: model)
         case .cleanup: CleanupTab(model: model)
+        case .style: StyleTab(model: model)
         case .prompt: PromptTab(model: model)
         case .glossary: GlossaryTab(model: model)
         }
@@ -384,6 +389,52 @@ struct SnippetEditor: View {
             }
         }
         .padding(.vertical, 6)
+    }
+}
+
+// MARK: Writing style
+
+struct StyleTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: $model.config.styleNoEmDashes) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("No em dashes")
+                        Text("“pre-read — it might” becomes “pre-read, it might”.").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: $model.config.styleNoOpeningMarks) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("No opening ¿ or ¡")
+                        Text("“¿Puedes revisarlo?” becomes “Puedes revisarlo?”.").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Always applied")
+            } footer: {
+                Text("Cachai applies these to the final text itself, every time, so they hold even when the model forgets.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section {
+                TextEditor(text: $model.styleGuidance)
+                    .font(.system(size: 13))
+                    .frame(height: 300)
+            } header: {
+                Text("Guidance for the cleanup model")
+            } footer: {
+                Text("One rule per line, starting with \"- \", under \"## All languages\", \"## English\" or \"## Spanish\". The model gets the general rules plus the ones for the language you're speaking. Saved as you type.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { model.styleGuidance = Style.guidance() }
     }
 }
 

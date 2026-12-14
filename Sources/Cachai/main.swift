@@ -425,6 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
 
+            if snippet == nil { final = Style.enforce(final, config: config) }
             let text = final
             let heard = raw
             let finalNote = note
@@ -685,6 +686,12 @@ if let needle = ProcessInfo.processInfo.environment["CACHAI_FX_TEST"],
     PasteEffect.play(pid: target.processIdentifier, text: needle)
     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { exit(0) }
     NSApp.run()
+}
+
+// Test: CACHAI_STYLE_TEST="text" prints the text after the enforced style rules, and exits.
+if let t = ProcessInfo.processInfo.environment["CACHAI_STYLE_TEST"] {
+    print(Style.enforce(t, config: Store.loadConfig()))
+    exit(0)
 }
 
 // Test: CACHAI_FORMAT_TEST="text" prints the text after spoken formatting commands, and exits.
