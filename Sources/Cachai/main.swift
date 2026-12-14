@@ -706,6 +706,16 @@ if ProcessInfo.processInfo.environment["CACHAI_TOAST_TEST"] == "1" {
     NSApp.run()
 }
 
+// Test: CACHAI_MENU_TEST=1 shows the bar for a few seconds, without the microphone.
+if ProcessInfo.processInfo.environment["CACHAI_MENU_TEST"] == "1" {
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    let overlay = Overlay()
+    DispatchQueue.main.async { overlay.show(language: .english) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { exit(0) }
+    NSApp.run()
+}
+
 // Test: CACHAI_FORMAT_TEST="text" prints the text after spoken formatting commands, and exits.
 if let t = ProcessInfo.processInfo.environment["CACHAI_FORMAT_TEST"] {
     print(FormatCommands.apply(t).replacingOccurrences(of: "\n", with: "⏎"))

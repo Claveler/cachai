@@ -24,7 +24,6 @@ final class OverlayModel: ObservableObject {
     var onSend: () -> Void = {}
     var onCancel: () -> Void = {}
     var onLanguage: (Language) -> Void = { _ in }
-    var onLanguageMenu: () -> Void = {}
 }
 
 struct OverlayView: View {
@@ -94,9 +93,20 @@ struct OverlayView: View {
 
     private var placeholder: String { model.phase == .listening ? "Start speaking…" : "" }
 
-    // Language pill: opens a small menu while listening, a plain label afterwards.
+    // Language pill: a standard macOS pop-up menu (it places its own menu under the pill) in the
+    // panels' glass pill style. Opens while listening; a plain label afterwards.
     private var languagePicker: some View {
-        Button(action: model.onLanguageMenu) {
+        Menu {
+            Picker("Language", selection: Binding(get: { model.language },
+                                                  set: { model.onLanguage($0) })) {
+                Text("English").tag(Language.english)
+                    .keyboardShortcut("e", modifiers: [.control, .option])
+                Text("Spanish").tag(Language.spanish)
+                    .keyboardShortcut("s", modifiers: [.control, .option])
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
             HStack(spacing: 7) {
                 Circle().fill(model.phase == .listening ? Brand.red : Color.secondary)
                     .frame(width: 8, height: 8)
@@ -105,9 +115,11 @@ struct OverlayView: View {
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
             }
         }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(PanelButton())
         .fixedSize()
         .disabled(model.phase != .listening)
-        .buttonStyle(PanelButton())
         .help("Language for this dictation")
     }
 
@@ -214,18 +226,6 @@ final class Overlay {
     private var host: NSView?
     private var hideWork: DispatchWorkItem?
     private var lastLevelPush = Date.distantPast
-
-    private func popLanguageMenu() {
-        let menu = NSMenu()
-        for lang in [Language.english, .spanish] {
-            let item = ClosureMenuItem(title: lang.displayName + (lang == .english ? "   ⌃⌥E" : "   ⌃⌥S")) { [weak self] in
-                self?.model.onLanguage(lang)
-            }
-            item.state = lang == model.language ? .on : .off
-            menu.addItem(item)
-        }
-        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-    }
 
     /// The screen the bar shows on: the one with the window being typed in (set per dictation).
     private var screen: NSScreen?
@@ -360,7 +360,6 @@ final class Overlay {
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        model.onLanguageMenu = { [weak self] in self?.popLanguageMenu() }
         let host = NSHostingView(rootView: OverlayView(model: model).environment(\.controlActiveState, .key))
         host.sizingOptions = [.intrinsicContentSize]
         self.host = host
