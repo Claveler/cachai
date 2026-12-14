@@ -69,6 +69,10 @@ enum LearnToast {
     private static var host: NSView?
     private static let model = LearnToastModel()
     private static var hideWork: DispatchWorkItem?
+    /// On screen or not, with an id per showing: a fade-out or a timer from an earlier toast checks
+    /// the id and leaves a newer toast alone.
+    private enum Presence: Equatable { case hidden, shown(UUID), hiding(UUID) }
+    private static var presence = Presence.hidden
 
     static func show(_ outcome: Learning.Outcome, correctionFinal: String) {
         let all = outcome.learned + outcome.noticed
@@ -87,6 +91,7 @@ enum LearnToast {
             // Show the confirmation ("Learned from your edit") for a moment, then go.
             if let first = promoted.first { model.fix = first }
             model.learned = true
+            DispatchQueue.main.async { fit() }   // narrower without the Learn now button
             hideWork?.cancel()
             let work = DispatchWorkItem { hide() }
             hideWork = work
@@ -94,20 +99,23 @@ enum LearnToast {
         }
         let panel = self.panel ?? make()
         self.panel = panel
-        let size = host?.fittingSize ?? NSSize(width: 440, height: 70)
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? .zero
-        let target = NSRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height - 12,
-                            width: size.width, height: size.height)
         hideWork?.cancel()
-        panel.setFrame(target.offsetBy(dx: 0, dy: 16), display: false)
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.35
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 1.3, 0.4, 1)
-            panel.animator().setFrame(target, display: true)
-            panel.animator().alphaValue = 1
+        let showing = UUID()
+        presence = .shown(showing)
+        // Measure on the next pass, once SwiftUI has laid out this toast's content (its width
+        // depends on it), then drop in.
+        DispatchQueue.main.async {
+            guard presence == .shown(showing) else { return }
+            let target = frame()
+            panel.setFrame(target.offsetBy(dx: 0, dy: 16), display: false)
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.35
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 1.3, 0.4, 1)
+                panel.animator().setFrame(target, display: true)
+                panel.animator().alphaValue = 1
+            }
         }
         let work = DispatchWorkItem { hide() }
         hideWork = work
@@ -115,15 +123,42 @@ enum LearnToast {
         DispatchQueue.main.asyncAfter(deadline: .now() + (model.learned ? 5.5 : 8), execute: work)
     }
 
+    /// Top centre of the screen the pointer is on, at the content's size.
+    private static func frame() -> NSRect {
+        host?.layoutSubtreeIfNeeded()
+        let size = host?.fittingSize ?? NSSize(width: 440, height: 70)
+        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? .zero
+        return NSRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height - 12,
+                      width: size.width, height: size.height)
+    }
+
+    /// Follows a change of content while shown.
+    private static func fit() {
+        guard let panel, case .shown = presence else { return }
+        let target = frame()
+        guard target.size != panel.frame.size else { return }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.2
+            panel.animator().setFrame(target, display: true)
+        }
+    }
+
     static func hide() {
         hideWork?.cancel()
-        guard let panel, panel.isVisible else { return }
+        guard let panel, case .shown(let showing) = presence else { return }
+        presence = .hiding(showing)
         let f = panel.frame
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.2
             panel.animator().setFrame(f.offsetBy(dx: 0, dy: 16), display: true)
             panel.animator().alphaValue = 0
-        }, completionHandler: { panel.orderOut(nil) })
+        }, completionHandler: {
+            // A newer toast may have taken the spot during the fade: leave it be.
+            guard presence == .hiding(showing) else { return }
+            presence = .hidden
+            panel.orderOut(nil)
+        })
     }
 
     private static func make() -> NSPanel {
