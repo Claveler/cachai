@@ -24,7 +24,7 @@ final class LivePreview {
             .compactMap({ SFSpeechRecognizer(locale: Locale(identifier: $0)) })
             .first(where: { $0.isAvailable && $0.supportsOnDeviceRecognition })
         else {
-            return "Live words need on-device \(language.displayName) speech (System Settings › Keyboard › Dictation)"
+            return "No live words: add \(language.displayName) in Keyboard › Dictation"
         }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
