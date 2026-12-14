@@ -6,18 +6,36 @@ import Foundation
 /// a second to start. Between dictations nothing is written anywhere: only the last ~0.4 s is held
 /// in memory, and it becomes the start of the next recording so the first word isn't clipped.
 final class Recorder {
-    private var engine: AVAudioEngine?
-    private var engineKey: String?          // device + noise setting the running engine was built with
-    private var monoFormat: AVAudioFormat?
+    /// The built audio engine. Present means built; it may be stopped (the mic dot off) between
+    /// dictations, and `ensureEngine` restarts it.
+    private struct Engine {
+        let engine: AVAudioEngine
+        /// Device + noise setting it was built with: a change means a rebuild.
+        let key: String
+        let mono: AVAudioFormat
+    }
+    private var built: Engine?
 
+    /// One recording, from start to stop.
+    private struct Capture {
+        let file: AVAudioFile
+        let converter: AVAudioConverter
+        let url: URL
+        let startedAt: Date
+    }
+    /// What the audio thread does with each buffer: keep the last moment in memory, or write it.
+    /// Guarded by `lock` (the audio thread reads it).
+    private enum Tap {
+        case listening(preroll: [AVAudioPCMBuffer])
+        case capturing(Capture)
+    }
     private let lock = NSLock()
-    private var capturing = false
-    private var file: AVAudioFile?
-    private var converter: AVAudioConverter?
-    private var url: URL?
-    private var preroll: [AVAudioPCMBuffer] = []
+    private var tap = Tap.listening(preroll: [])
     private let prerollSeconds = 0.4
-    private(set) var startedAt: Date?
+
+    var startedAt: Date? {
+        lock.withLock { if case .capturing(let c) = tap { c.startedAt } else { nil } }
+    }
 
     /// Called on the audio thread with each mono buffer while recording (for live recognition).
     var onBuffer: ((AVAudioPCMBuffer) -> Void)?
@@ -32,14 +50,14 @@ final class Recorder {
         // rebuild it next time (or now, when it should stay ready).
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil,
                                                queue: .main) { [weak self] note in
-            guard let self, let e = note.object as? AVAudioEngine, e === self.engine, !self.isRecording else { return }
+            guard let self, let e = note.object as? AVAudioEngine, e === self.built?.engine, !self.isRecording else { return }
             self.shutdown()
             let config = Store.loadConfig()
             if config.keepMicReady { try? self.warmUp(config: config) }
         }
     }
 
-    var isRecording: Bool { lock.lock(); defer { lock.unlock() }; return capturing }
+    var isRecording: Bool { startedAt != nil }
 
     static func requestPermission(_ done: @escaping (Bool) -> Void) {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -59,54 +77,51 @@ final class Recorder {
     /// Stops the microphone (the orange dot goes away) but keeps the engine built, so the next
     /// start is quicker. Does nothing while recording.
     func release() {
-        guard !isRecording else { return }
-        lock.lock(); preroll = []; lock.unlock()
-        engine?.stop()
+        let stopped: Bool = lock.withLock {
+            guard case .listening = tap else { return false }
+            tap = .listening(preroll: [])
+            return true
+        }
+        if stopped { built?.engine.stop() }
     }
 
     /// Stops and discards the engine; the orange mic dot goes away.
     func shutdown() {
-        lock.lock(); capturing = false; file = nil; preroll = []; lock.unlock()
-        if let engine {
+        lock.withLock { tap = .listening(preroll: []) }
+        if let engine = built?.engine {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
         }
-        engine = nil
-        engineKey = nil
+        built = nil
     }
 
     func start(config: Config = Store.loadConfig()) throws {
         try ensureEngine(config: config)
-        guard let mono = monoFormat, let converter = AVAudioConverter(from: mono, to: Self.outFormat) else {
+        guard let mono = built?.mono, let converter = AVAudioConverter(from: mono, to: Self.outFormat) else {
             throw NSError(domain: "Cachai", code: 1, userInfo: [NSLocalizedDescriptionKey: "Audio format not supported"])
         }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("cachai-\(UUID().uuidString).wav")
         let file = try AVAudioFile(forWriting: url, settings: Self.outFormat.settings,
                                    commonFormat: .pcmFormatInt16, interleaved: true)
-        lock.lock()
-        self.file = file
-        self.converter = converter
-        self.url = url
-        for buffer in preroll { write(buffer) }   // the moment just before the key press
-        preroll = []
-        capturing = true
-        lock.unlock()
-        startedAt = Date()
+        let capture = Capture(file: file, converter: converter, url: url, startedAt: Date())
+        lock.withLock {
+            if case .listening(let preroll) = tap {
+                for buffer in preroll { Self.write(buffer, to: capture) }   // the moment just before the key press
+            }
+            tap = .capturing(capture)
+        }
     }
 
     /// Stops recording and returns the WAV file plus how long it recorded.
     func stop() -> (url: URL, seconds: TimeInterval)? {
-        lock.lock()
-        capturing = false
-        let url = self.url
-        file = nil          // closes the WAV
-        converter = nil
-        self.url = nil
-        lock.unlock()
-        guard let url, let started = startedAt else { return nil }
-        startedAt = nil
+        let capture: Capture? = lock.withLock {
+            guard case .capturing(let c) = tap else { return nil }
+            tap = .listening(preroll: [])   // the Capture (and its open WAV file) goes with it
+            return c
+        }
+        guard let capture else { return nil }
         if !Store.loadConfig().keepMicReady { release() }
-        return (url, Date().timeIntervalSince(started))
+        return (capture.url, Date().timeIntervalSince(capture.startedAt))
     }
 
     func cancel() {
@@ -118,26 +133,25 @@ final class Recorder {
 
     private func ensureEngine(config: Config) throws {
         let key = "\(config.inputDeviceUID)|\(config.reduceNoise)"
-        if let engine, engineKey == key {
+        if let engine = built?.engine, built?.key == key {
             if engine.isRunning { return }
             engine.prepare()
             if (try? engine.start()) != nil { return }   // restart the stopped engine (quick path)
         }
         shutdown()
         do {
-            try build(config: config)
+            built = try build(config: config, key: key)
         } catch where config.reduceNoise {
             // Noise reduction must never stop dictation: fall back to the plain microphone.
             NSLog("Cachai: voice processing failed to start (\(error.localizedDescription)); recording without it")
             shutdown()
             var plain = config
             plain.reduceNoise = false
-            try build(config: plain)
+            built = try build(config: plain, key: key)
         }
-        engineKey = key
     }
 
-    private func build(config: Config) throws {
+    private func build(config: Config, key: String) throws -> Engine {
         let engine = AVAudioEngine()
         let input = engine.inputNode
         // A chosen microphone (else the system default).
@@ -165,19 +179,22 @@ final class Recorder {
         let maxPreroll = Int(prerollSeconds * mono.sampleRate)
         input.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] raw, _ in
             guard let self, let buffer = Self.firstChannel(of: raw, as: mono) else { return }
-            self.lock.lock()
-            let recording = self.capturing
-            if recording {
-                self.write(buffer)
-            } else {
-                self.preroll.append(buffer)
-                var frames = self.preroll.reduce(0) { $0 + Int($1.frameLength) }
-                while frames > maxPreroll, let first = self.preroll.first {
-                    frames -= Int(first.frameLength)
-                    self.preroll.removeFirst()
+            let recording: Bool = self.lock.withLock {
+                switch self.tap {
+                case .capturing(let capture):
+                    Self.write(buffer, to: capture)
+                    return true
+                case .listening(var preroll):
+                    preroll.append(buffer)
+                    var frames = preroll.reduce(0) { $0 + Int($1.frameLength) }
+                    while frames > maxPreroll, let first = preroll.first {
+                        frames -= Int(first.frameLength)
+                        preroll.removeFirst()
+                    }
+                    self.tap = .listening(preroll: preroll)
+                    return false
                 }
             }
-            self.lock.unlock()
             if recording {
                 self.onBuffer?(buffer)
                 self.onLevel?(Self.level(of: buffer))
@@ -190,16 +207,15 @@ final class Recorder {
             input.removeTap(onBus: 0)
             throw error
         }
-        self.engine = engine
-        monoFormat = mono
+        return Engine(engine: engine, key: key, mono: mono)
     }
 
     /// Converts to 16 kHz and appends to the WAV. Called with the lock held.
-    private func write(_ buffer: AVAudioPCMBuffer) {
-        guard let converter, let file else { return }
-        let ratio = Self.outFormat.sampleRate / buffer.format.sampleRate
+    private static func write(_ buffer: AVAudioPCMBuffer, to capture: Capture) {
+        let converter = capture.converter, file = capture.file
+        let ratio = outFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: Self.outFormat, frameCapacity: capacity) else { return }
+        guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else { return }
         var fed = false
         var error: NSError?
         converter.convert(to: out, error: &error) { _, status in

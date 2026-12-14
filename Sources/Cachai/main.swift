@@ -723,6 +723,28 @@ if let needle = ProcessInfo.processInfo.environment["CACHAI_FX_TEST"],
     NSApp.run()
 }
 
+// Test: CACHAI_REC_TEST=seconds records that long with the real microphone and prints the WAV's length.
+if let t = ProcessInfo.processInfo.environment["CACHAI_REC_TEST"], let seconds = Double(t) {
+    let recorder = Recorder()
+    var config = Store.loadConfig()
+    config.keepMicReady = false
+    do {
+        try recorder.warmUp(config: config)
+        Thread.sleep(forTimeInterval: 0.5)   // pre-roll fills
+        try recorder.start(config: config)
+        print("recording: \(recorder.isRecording)")
+        Thread.sleep(forTimeInterval: seconds)
+        if let (url, took) = recorder.stop() {
+            let file = try AVAudioFile(forReading: url)
+            print(String(format: "took %.2f s, wav %.2f s (pre-roll included), recording after stop: %@",
+                         took, Double(file.length) / file.fileFormat.sampleRate, recorder.isRecording ? "yes" : "no"))
+            try? FileManager.default.removeItem(at: url)
+        } else { print("stop returned nothing") }
+        print("second stop: \(recorder.stop() == nil ? "nothing, as expected" : "UNEXPECTED")")
+    } catch { print("error: \(error.localizedDescription)") }
+    exit(0)
+}
+
 // Test: CACHAI_LEARN_TEST="pasted|final" prints the fixes that edit would teach (nothing saved), and exits.
 if let t = ProcessInfo.processInfo.environment["CACHAI_LEARN_TEST"] {
     let parts = t.components(separatedBy: "|")
