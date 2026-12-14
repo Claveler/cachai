@@ -195,7 +195,7 @@ enum Learning {
                 } else { continue }
             }
             guard (1...6).contains(s.a.count), (1...6).contains(s.b.count) else { continue }
-            let wrong = phrase(a[s.a]), right = phrase(b[s.b])
+            let wrong = phrase(a[s.a]), right = repairMisreads(phrase(a[s.a]), phrase(b[s.b]))
             guard !wrong.isEmpty, !right.isEmpty, wrong != right,
                   !looksMisread(wrong, right) else { continue }
             out.append((wrong, right))
@@ -240,6 +240,27 @@ enum Learning {
     private static func endsSentence(_ t: [String]) -> Bool {
         guard let c = t.last?.last else { return false }
         return ".!?".contains(c)
+    }
+
+    /// Inside a phrase the user did fix, the screen reader can still misread a letter of another
+    /// word ("Stuart MacDonald" → "Stewart Macbonald"). A word of the new phrase that isn't a real
+    /// word, one or two letters from a real word of the old phrase, is put back to that word, so the
+    /// rule keeps only what the user changed.
+    static func repairMisreads(_ wrong: String, _ right: String) -> String {
+        let old = tokens(wrong)
+        let lower = { (t: String) in norm(t).lowercased() }
+        let g = Glossary.load()
+        let terms = Set((g.both + g.english + g.spanish).map { $0.lowercased() })
+        return tokens(right).map { t in
+            let w = lower(t)
+            guard w.count >= 4, !old.contains(where: { lower($0) == w }), !terms.contains(w),
+                  hasMisspelling(norm(t)),
+                  let real = old.first(where: { o in
+                      (1...2).contains(ScreenText.distance(lower(o), w)) && !hasMisspelling(norm(o))
+                  })
+            else { return t }
+            return real
+        }.joined(separator: " ")
     }
 
     /// A real word turned into a non-word one or two letters away ("glass" → "qlass") is the screen
