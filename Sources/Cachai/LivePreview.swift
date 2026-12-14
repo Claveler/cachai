@@ -10,12 +10,14 @@ import Speech
 final class LivePreview {
     var onText: ((String) -> Void)?
 
-    // Older engine
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
-
-    // Newer engine (type-erased so this file builds for older targets)
-    private var session: AnyObject?
+    /// Which engine this dictation's live words run on, with what it needs.
+    private enum Backend {
+        case none
+        /// The newer engine's AnalyzerSession (type-erased so this file builds for older targets).
+        case analyzer(AnyObject)
+        case legacy(SFSpeechAudioBufferRecognitionRequest, SFSpeechRecognitionTask)
+    }
+    private var backend = Backend.none
 
     static func requestPermission() {
         if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
@@ -33,27 +35,34 @@ final class LivePreview {
             let s = AnalyzerSession(locale: Locale(identifier: Self.localeID(language)), hints: hints) { [weak self] text in
                 DispatchQueue.main.async { self?.onText?(text) }
             }
-            session = s
+            backend = .analyzer(s)
             return s.begin(languageName: language.displayName)
         }
         return startLegacy(language: language, hints: hints)
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        if #available(macOS 26, *), let s = session as? AnalyzerSession {
-            s.append(buffer)
-            return
+        switch backend {
+        case .analyzer(let s):
+            if #available(macOS 26, *) { (s as? AnalyzerSession)?.append(buffer) }
+        case .legacy(let request, _):
+            request.append(buffer)
+        case .none:
+            break
         }
-        request?.append(buffer)
     }
 
     func stop() {
-        if #available(macOS 26, *), let s = session as? AnalyzerSession { s.stop() }
-        session = nil
-        request?.endAudio()
-        task?.cancel()
-        request = nil
-        task = nil
+        switch backend {
+        case .analyzer(let s):
+            if #available(macOS 26, *) { (s as? AnalyzerSession)?.stop() }
+        case .legacy(let request, let task):
+            request.endAudio()
+            task.cancel()
+        case .none:
+            break
+        }
+        backend = .none
     }
 
     /// Downloads the newer engine's model for a language in the background, if it's missing.
@@ -77,11 +86,11 @@ final class LivePreview {
         request.requiresOnDeviceRecognition = true
         request.addsPunctuation = true
         request.contextualStrings = Array(hints.prefix(100))
-        task = recognizer.recognitionTask(with: request) { [weak self] result, _ in
+        let task = recognizer.recognitionTask(with: request) { [weak self] result, _ in
             guard let text = result?.bestTranscription.formattedString else { return }
             DispatchQueue.main.async { self?.onText?(text) }
         }
-        self.request = request
+        backend = .legacy(request, task)
         return nil
     }
 }
@@ -92,14 +101,28 @@ private final class AnalyzerSession: @unchecked Sendable {
     private let locale: Locale
     private let hints: [String]
     private let onText: (String) -> Void
-    private let lock = NSLock()
-    private var continuation: AsyncStream<AnalyzerInput>.Continuation?
-    private var converter: AVAudioConverter?
-    private var format: AVAudioFormat?
-    private var pending: [AVAudioPCMBuffer] = []
-    private var analyzer: SpeechAnalyzer?
     private var work: Task<Void, Never>?
-    private var stopped = false
+
+    /// Where the microphone's audio goes once the engine is up.
+    private final class Pipe {
+        let format: AVAudioFormat
+        let continuation: AsyncStream<AnalyzerInput>.Continuation
+        let analyzer: SpeechAnalyzer
+        var converter: AVAudioConverter?
+        init(format: AVAudioFormat, continuation: AsyncStream<AnalyzerInput>.Continuation, analyzer: SpeechAnalyzer) {
+            self.format = format; self.continuation = continuation; self.analyzer = analyzer
+        }
+    }
+    /// Guarded by `lock`. All feeding happens under it, so early and live audio arrive in order and
+    /// the converter is only ever used by one thread at a time.
+    private enum Phase {
+        /// The engine is starting: early audio waits here (up to 200 buffers, about 4 s).
+        case starting(pending: [AVAudioPCMBuffer])
+        case running(Pipe)
+        case stopped
+    }
+    private let lock = NSLock()
+    private var phase = Phase.starting(pending: [])
 
     init(locale: Locale, hints: [String], onText: @escaping (String) -> Void) {
         self.locale = locale
@@ -149,16 +172,14 @@ private final class AnalyzerSession: @unchecked Sendable {
             context.contextualStrings[.general] = Array(hints.prefix(100))
             try? await analyzer.setContext(context)
         }
-        let queued: [AVAudioPCMBuffer]? = lock.withLock {
-            if stopped { return nil }
-            self.format = format
-            self.continuation = continuation
-            self.analyzer = analyzer
-            defer { pending = [] }
-            return pending
+        let started: Bool = lock.withLock {
+            guard case .starting(let pending) = phase else { return false }   // stopped meanwhile
+            let pipe = Pipe(format: format, continuation: continuation, analyzer: analyzer)
+            for b in pending { Self.feed(b, into: pipe) }
+            phase = .running(pipe)
+            return true
         }
-        guard let queued else { return }
-        for b in queued { feed(b) }
+        guard started else { return }
 
         let results = Task {
             var finalized = ""
@@ -179,28 +200,31 @@ private final class AnalyzerSession: @unchecked Sendable {
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        lock.lock()
-        if stopped { lock.unlock(); return }
-        if format == nil {
-            if pending.count < 200 { pending.append(buffer) }
-            lock.unlock()
-            return
+        lock.withLock {
+            switch phase {
+            case .starting(var pending):
+                guard pending.count < 200 else { return }
+                pending.append(buffer)
+                phase = .starting(pending: pending)
+            case .running(let pipe):
+                Self.feed(buffer, into: pipe)
+            case .stopped:
+                break
+            }
         }
-        lock.unlock()
-        feed(buffer)
     }
 
-    /// Converts the microphone's audio to the engine's format and passes it on.
-    private func feed(_ buffer: AVAudioPCMBuffer) {
-        guard let format, let continuation else { return }
+    /// Converts the microphone's audio to the engine's format and passes it on. Called with the lock held.
+    private static func feed(_ buffer: AVAudioPCMBuffer, into pipe: Pipe) {
+        let format = pipe.format
         if buffer.format == format {
-            continuation.yield(AnalyzerInput(buffer: buffer))
+            pipe.continuation.yield(AnalyzerInput(buffer: buffer))
             return
         }
-        if converter == nil || converter?.inputFormat != buffer.format {
-            converter = AVAudioConverter(from: buffer.format, to: format)
+        if pipe.converter == nil || pipe.converter?.inputFormat != buffer.format {
+            pipe.converter = AVAudioConverter(from: buffer.format, to: format)
         }
-        guard let converter else { return }
+        guard let converter = pipe.converter else { return }
         let ratio = format.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
         guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
@@ -212,17 +236,17 @@ private final class AnalyzerSession: @unchecked Sendable {
             status.pointee = .haveData
             return buffer
         }
-        if error == nil, out.frameLength > 0 { continuation.yield(AnalyzerInput(buffer: out)) }
+        if error == nil, out.frameLength > 0 { pipe.continuation.yield(AnalyzerInput(buffer: out)) }
     }
 
     func stop() {
-        lock.lock()
-        stopped = true
-        let continuation = self.continuation
-        let analyzer = self.analyzer
-        lock.unlock()
-        continuation?.finish()
+        let pipe: Pipe? = lock.withLock {
+            defer { phase = .stopped }
+            if case .running(let pipe) = phase { return pipe }
+            return nil
+        }
+        pipe?.continuation.finish()
         work?.cancel()
-        if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
+        if let analyzer = pipe?.analyzer { Task { await analyzer.cancelAndFinishNow() } }
     }
 }
