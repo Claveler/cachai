@@ -39,9 +39,16 @@ struct LearnToastView: View {
                 }
             }
             Spacer(minLength: 8)
-            Button("Undo", action: model.onUndo)
-                .modifier(GlassButton(prominent: false))
-                .help("Forget this fix")
+            Button(action: model.onUndo) {
+                Text("Undo")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Capsule().fill(Color.primary.opacity(0.12)))
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
+            }
+            .buttonStyle(.plain)
+            .help("Forget this fix")
             if !model.learned {
                 Button(action: model.onLearnNow) {
                     Text("Learn now")
