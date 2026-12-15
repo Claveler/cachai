@@ -15,6 +15,7 @@ final class GlobeKey {
     var onTap: (_ shift: Bool) -> Void = { _ in }  // tapped alone
     var onCombo: () -> Void = {}                   // another key pressed while held, after recording started
     var onAbort: () -> Void = {}                   // released after a combo (⌥N): nothing to do but tidy up
+    var onRightShiftTap: () -> Void = {}           // Right ⇧ pressed and released alone (switch language)
     /// Switching it off mid-press forgets the press, so the next one starts clean.
     var enabled = true { didSet { if !enabled { reset() } } }
     /// How long the key must be held alone before recording starts.
@@ -32,6 +33,8 @@ final class GlobeKey {
     }
     private var press = Press.up
     private var monitors: [Any] = []
+    /// Right ⇧ is down and no other key went down with it (a capital letter makes it typing).
+    private var rightShiftAlone = false
 
     func install() {
         let flags: (NSEvent) -> Void = { [weak self] in self?.flagsChanged($0) }
@@ -43,6 +46,17 @@ final class GlobeKey {
     }
 
     private func flagsChanged(_ event: NSEvent) {
+        if Int(event.keyCode) == kVK_RightShift {
+            let down = event.modifierFlags.rawValue & UInt(NX_DEVICERSHIFTKEYMASK) != 0
+            if down {
+                rightShiftAlone = true
+            } else if rightShiftAlone {
+                rightShiftAlone = false
+                onRightShiftTap()
+            }
+            return
+        }
+        rightShiftAlone = false   // another modifier with it (⌥⇧, ⌘⇧): a shortcut, not a tap
         guard enabled, Int(event.keyCode) == keyCode else { return }
         let down: Bool
         switch keyCode {
@@ -84,6 +98,7 @@ final class GlobeKey {
 
     private func otherKey() {
         guard Date() > ignoreKeysUntil else { return }
+        rightShiftAlone = false
         switch press {
         case .waiting(_, let hold):
             hold.cancel()

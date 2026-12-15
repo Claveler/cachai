@@ -123,7 +123,7 @@ struct OverlayView: View {
         .buttonStyle(PanelButton())
         .fixedSize()
         .disabled(model.phase != .listening)
-        .help("Language for this dictation")
+        .help("Language for this dictation. Tap Right ⇧ to switch")
     }
 
     @ViewBuilder private var trailing: some View {

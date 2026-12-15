@@ -91,6 +91,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, case .idle = self.state else { return }
             try? self.recorder.warmUp(config: self.config)
         }
+        // While the bar is up, a tap of Right ⇧ alone flips between English and Spanish.
+        globe.onRightShiftTap = { [weak self] in
+            guard let self, case .recording(let r) = self.state else { return }
+            self.switchLanguage(to: r.language == .english ? .spanish : .english)
+        }
         globe.onAbort = { [weak self] in
             guard let self, case .idle = self.state, !self.config.keepMicReady else { return }
             self.recorder.release()

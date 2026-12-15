@@ -7,7 +7,7 @@ A macOS menu bar dictation app. Hold a shortcut, talk, let go: your words are pa
 - **Glossary** of your terms, plus **learning from your edits** after a paste.
 - **Live words** while you talk (Apple's on-device recognizer), noise reduction, Liquid Glass bar.
 
-Shortcuts: 🌐 (last language), ⌃⌥E (English), ⌃⌥S (Spanish). Hold to talk, or tap to start and tap again. Enter pastes, Esc cancels.
+Shortcuts: 🌐 (last language), ⌃⌥E (English), ⌃⌥S (Spanish). Hold to talk, or tap to start and tap again. Enter pastes, Esc cancels, a tap of Right ⇧ switches between English and Spanish while recording.
 
 ## Build
 
