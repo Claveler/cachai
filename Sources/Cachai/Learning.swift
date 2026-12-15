@@ -191,6 +191,12 @@ enum Learning {
             // Three or more words added in one place without replacing any: the user wrote more
             // (or the reading caught nearby text), not a misheard word put right.
             if s.a.isEmpty && s.b.count >= 3 { continue }
+            // Three or more words gone without a replacement: a line the reading lost, or a cut.
+            if s.b.isEmpty && s.a.count >= 3 { continue }
+            // A word that starts with an apostrophe is the tail of one the reading cut ("'s" of "It's").
+            if b[s.b].contains(where: { $0.hasPrefix("'") || $0.hasPrefix("\u{2019}") }) { continue }
+            // A lone "#", "@" or "›" is screen furniture (a channel name, a breadcrumb), not typing.
+            if b[s.b].contains(where: { ["#", "@", "›", "»", "•", "|", "·"].contains($0) }) { continue }
             // Only added or only removed words: keep a neighbouring word so the fix has an anchor.
             if s.a.isEmpty || s.b.isEmpty {
                 if s.a.lowerBound > 0 && s.b.lowerBound > 0 {
@@ -310,7 +316,7 @@ enum Learning {
 
     private static func tokens(_ s: String) -> [String] { s.split(whereSeparator: { $0.isWhitespace }).map(String.init) }
     /// Letters and digits, case kept: "box office" → "Box Office" is a fix worth learning.
-    private static func norm(_ s: String) -> String { s.filter { $0.isLetter || $0.isNumber } }
+    private static func norm(_ s: String) -> String { ScreenText.fold(s).filter { $0.isLetter || $0.isNumber } }
     private static func normJoin(_ t: [String]) -> String { t.map(norm).joined(separator: " ") }
 
     struct Span { var a: Range<Int>; var b: Range<Int> }

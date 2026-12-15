@@ -102,10 +102,23 @@ enum ScreenText {
                 rows.append([line])
             }
         }
-        return rows.map { row in
+        // Pieces of one line sit a word apart; a wide gap means another column (a sidebar,
+        // a second pane) that only shares the row, so it stays a line of its own.
+        return rows.flatMap { row -> [Line] in
             let ordered = row.sorted { $0.rect.minX < $1.rect.minX }
-            return Line(text: ordered.map(\.text).joined(separator: " "),
-                        rect: ordered.dropFirst().reduce(ordered[0].rect) { $0.union($1.rect) })
+            var groups: [[Line]] = [[ordered[0]]]
+            for line in ordered.dropFirst() {
+                let prev = groups[groups.count - 1].last!
+                if line.rect.minX - prev.rect.maxX > 2 * max(prev.rect.height, line.rect.height) {
+                    groups.append([line])
+                } else {
+                    groups[groups.count - 1].append(line)
+                }
+            }
+            return groups.map { g in
+                Line(text: g.map(\.text).joined(separator: " "),
+                     rect: g.dropFirst().reduce(g[0].rect) { $0.union($1.rect) })
+            }
         }
     }
 
@@ -146,7 +159,21 @@ enum ScreenText {
         s.split(whereSeparator: { $0.isWhitespace }).map { norm(String($0)) }.filter { !$0.isEmpty }
     }
 
-    static func norm(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+    static func norm(_ s: String) -> String { fold(s.lowercased()).filter { $0.isLetter || $0.isNumber } }
+
+    /// Cyrillic and Greek letters that look like Latin ones: the screen reader sometimes picks
+    /// the wrong alphabet ("3x3" read with a Cyrillic х), which is no change at all.
+    static func fold(_ s: String) -> String {
+        let map: [Character: Character] = [
+            "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p", "с": "c",
+            "т": "t", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s", "А": "A", "В": "B", "Е": "E",
+            "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T", "Х": "X", "І": "I",
+            "ο": "o", "α": "a", "ν": "v", "Α": "A", "Β": "B", "Ε": "E", "Κ": "K", "Μ": "M", "Ν": "N",
+            "Ο": "O", "Ρ": "P", "Τ": "T", "Χ": "X",
+        ]
+        guard s.contains(where: { map[$0] != nil }) else { return s }
+        return String(s.map { map[$0] ?? $0 })
+    }
 
     /// The accurate recognizer takes ~30 s to load the first time; load it at launch on a tiny image.
     static func warmUp() {
