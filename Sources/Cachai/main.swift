@@ -866,6 +866,32 @@ if let t = ProcessInfo.processInfo.environment["CACHAI_FORMAT_TEST"] {
     exit(0)
 }
 
+// Test: CACHAI_PASTE_TEST="text" puts the text on the clipboard as a paste would (no Cmd+V), then
+// reads it from another process 2 s later, like a slow app, and prints what it got and what the
+// clipboard holds afterwards. CACHAI_PASTE_NOREAD=1 skips the read, to see the timeout restore.
+if let text = ProcessInfo.processInfo.environment["CACHAI_PASTE_TEST"] {
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    Paster.readTimeout = 4
+    let t0 = Date()
+    let markSent = Paster.stage(text) { read in
+        print(String(format: "restored after %.1f s (%@): clipboard now \"%@\"", Date().timeIntervalSince(t0),
+                     read ? "read" : "timeout", NSPasteboard.general.string(forType: .string) ?? "nil"))
+        exit(0)
+    }
+    markSent()
+    if ProcessInfo.processInfo.environment["CACHAI_PASTE_NOREAD"] != "1" {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+            let p = Process(), out = Pipe()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/pbpaste")
+            p.standardOutput = out
+            try? p.run(); p.waitUntilExit()
+            print("slow app read after 2 s: \"\(String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))\"")
+        }
+    }
+    NSApp.run()
+}
+
 // Test: CACHAI_FIND_TEST="text" CACHAI_FIND_APP="cmux" screenshots that app's window, finds the text,
 // prints where and how long it took (read-only), and exits.
 if let needle = ProcessInfo.processInfo.environment["CACHAI_FIND_TEST"],
