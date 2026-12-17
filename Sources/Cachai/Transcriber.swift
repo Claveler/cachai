@@ -59,6 +59,21 @@ enum Transcriber {
         return text
     }
 
+    /// Whisper often "hears" a closing "Thank you." in the silence after the last words. The live
+    /// preview (Apple's recognizer) doesn't invent those: if its last words have no thanks in them,
+    /// the closing thanks wasn't said. Without a live preview to compare, the text is kept.
+    static func dropInventedThanks(_ raw: String, live: String) -> String {
+        let pattern = #"(?i)\s*(thank you( so much| very much| for watching)?|thanks( for watching)?|(muchas )?gracias( por ver el video)?)[.!]?\s*$"#
+        guard let range = raw.range(of: pattern, options: .regularExpression) else { return raw }
+        let before = raw[..<range.lowerBound].trimmingCharacters(in: .whitespaces)
+        // The whole text is the thanks, or the thanks isn't its own sentence ("...we thank you"):
+        // leave it (the first case is handled by the hallucination list).
+        guard let last = before.last, ".!?".contains(last) else { return raw }
+        let liveWords = live.lowercased().split(whereSeparator: { !$0.isLetter }).suffix(6)
+        guard !liveWords.isEmpty, !liveWords.contains(where: { $0.hasPrefix("thank") || $0 == "gracias" }) else { return raw }
+        return before
+    }
+
     private static func err(_ msg: String) -> NSError {
         NSError(domain: "Cachai", code: 2, userInfo: [NSLocalizedDescriptionKey: msg])
     }

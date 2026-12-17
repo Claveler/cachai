@@ -437,6 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func finish() {
         guard case .recording(let r) = state else { return }
         let language = r.language, ctxAtStart = r.context
+        let heardLive = overlay.model.text   // Apple's live words: a check on what Whisper adds
         preview.stop()
         guard let (wav, seconds) = recorder.stop() else { overlay.hide(); backToIdle(note: nil); return }
         if seconds < 0.3 {
@@ -466,6 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             try? FileManager.default.removeItem(at: wav)
 
+            raw = Transcriber.dropInventedThanks(raw, live: heardLive)
             raw = Learning.applyDirectRules(glossary.applyHeardAs(raw))
             if config.formatCommands && ctxAtStart.editSelection == nil { raw = FormatCommands.apply(raw) }
             var final = raw
@@ -481,7 +483,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 do {
                     let cleaned = try await Cleanup.run(raw: raw, language: language, context: ctx,
                                                         glossary: glossary, config: config)
-                    if !cleaned.isEmpty { final = cleaned }
+                    if editing || Cleanup.keepsWhatWasSaid(raw: raw, cleaned: cleaned) {
+                        if !cleaned.isEmpty { final = cleaned }
+                    } else {
+                        note = "Cleanup changed what you said, pasted the transcript instead: \(cleaned.prefix(80))"
+                    }
                 } catch {
                     note = editing ? "Edit failed: \(error.localizedDescription). Your text is unchanged."
                                    : "Cleanup skipped: \(error.localizedDescription). Pasted the raw transcript."
@@ -890,6 +896,17 @@ if let text = ProcessInfo.processInfo.environment["CACHAI_PASTE_TEST"] {
         }
     }
     NSApp.run()
+}
+
+// Test: CACHAI_GUARD_TEST="heard|cleaned" prints whether the cleanup would be kept;
+// CACHAI_THANKS_TEST="heard|live words" prints the transcript after the invented-thanks check.
+if let t = ProcessInfo.processInfo.environment["CACHAI_GUARD_TEST"], let bar = t.firstIndex(of: "|") {
+    print(Cleanup.keepsWhatWasSaid(raw: String(t[..<bar]), cleaned: String(t[t.index(after: bar)...])) ? "keep" : "REJECT")
+    exit(0)
+}
+if let t = ProcessInfo.processInfo.environment["CACHAI_THANKS_TEST"], let bar = t.firstIndex(of: "|") {
+    print(Transcriber.dropInventedThanks(String(t[..<bar]), live: String(t[t.index(after: bar)...])))
+    exit(0)
 }
 
 // Test: CACHAI_FIND_TEST="text" CACHAI_FIND_APP="cmux" screenshots that app's window, finds the text,

@@ -215,6 +215,26 @@ enum Cleanup {
     evidence of the cause and a proposal, not code. Write the criteria in the language the user spoke.
     """
 
+    /// The small local model sometimes carries out what the user dictated ("draft a message to
+    /// Rafael" becomes the message) or translates it. A cleanup only removes fillers and fixes
+    /// misheard words, so nearly every word it outputs was in the transcript. When too many aren't,
+    /// the cleanup did something else and the transcript is safer to paste.
+    static func keepsWhatWasSaid(raw: String, cleaned: String) -> Bool {
+        func words(_ s: String) -> [String] {
+            s.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+                .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'") }).map(String.init)
+        }
+        // Prompt mode adds its "Done means:" criteria on purpose: judge only the text before them.
+        let body = cleaned.components(separatedBy: "Done means:")[0]
+        let heard = words(raw), out = words(body)
+        guard heard.count >= 8 else { return true }   // too short to judge
+        guard !out.isEmpty else { return false }
+        let heardSet = Set(heard), outSet = Set(out)
+        let precision = Double(out.filter { heardSet.contains($0) }.count) / Double(out.count)
+        let recall = Double(heard.filter { outSet.contains($0) }.count) / Double(heard.count)
+        return precision >= 0.66 && !(recall < 0.6 && precision < 0.9)
+    }
+
     static func systemFor(context: TargetContext, glossary: Glossary, language: Language) -> String {
         let base = context.editSelection != nil ? editPrompt : systemPrompt + (context.promptMode ? promptModeSection : "")
         return base + "\n\n<glossary>\n" + glossary.full + "\n</glossary>"
@@ -272,5 +292,8 @@ enum Cleanup {
     "Mañana no puedo po, tengo harta pega, pero el jueves sí."
     "so um can you uh check the the deploy logs no wait the build logs first" → \
     "So can you check the build logs first?"
+    "draft a message to rafael and do it in spanish please no emojis keep it short" → \
+    "Draft a message to Rafael and do it in Spanish, please. No emojis, keep it short."
+    (That is a request for someone else, an AI agent: type it, never write the message yourself.)
     """
 }
