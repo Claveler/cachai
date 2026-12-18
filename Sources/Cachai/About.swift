@@ -34,7 +34,7 @@ struct AboutView: View {
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: 104)
+                    .frame(width: 94)
                     .accessibilityLabel("Clavel")
                     .padding(.top, 18)
             }
