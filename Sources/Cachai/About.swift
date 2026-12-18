@@ -4,6 +4,7 @@ import SwiftUI
 
 /// "About Cachai", in the style of Raycast's: icon, name, version, maker, copyright.
 struct AboutView: View {
+    @Environment(\.colorScheme) private var colorScheme
     private let info = Bundle.main.infoDictionary ?? [:]
     private var version: String { info["CFBundleShortVersionString"] as? String ?? "0.0" }
     private var build: String { info["CFBundleVersion"] as? String ?? "0" }
@@ -35,6 +36,9 @@ struct AboutView: View {
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 94)
+                    // Chrome needs contrast: on a light window, lift it off the background.
+                    .shadow(color: .black.opacity(colorScheme == .light ? 0.22 : 0), radius: 1.5, y: 1)
+                    .shadow(color: .black.opacity(colorScheme == .light ? 0.12 : 0), radius: 4, y: 2)
                     .accessibilityLabel("Clavel")
                     .padding(.top, 18)
             }
