@@ -909,6 +909,13 @@ if let t = ProcessInfo.processInfo.environment["CACHAI_THANKS_TEST"], let bar = 
     exit(0)
 }
 
+// Test: CACHAI_HTML_TEST="markdown" prints whether it counts as formatted and the HTML it pastes.
+if let md = ProcessInfo.processInfo.environment["CACHAI_HTML_TEST"] {
+    print(RichText.hasFormatting(md) ? "formatted" : "plain")
+    print(RichText.html(md))
+    exit(0)
+}
+
 // Test: CACHAI_FIND_TEST="text" CACHAI_FIND_APP="cmux" screenshots that app's window, finds the text,
 // prints where and how long it took (read-only), and exits.
 if let needle = ProcessInfo.processInfo.environment["CACHAI_FIND_TEST"],

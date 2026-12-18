@@ -246,7 +246,12 @@ enum Cleanup {
     The user selected some text and spoke an instruction for it (it was transcribed by Whisper, so \
     it may contain misheard words: read it for its intent). Rewrite the selected text as the \
     instruction asks and output only the result, which replaces the selection: no preamble, no \
-    quotes, no explanations, no markdown fences unless the text already uses markdown.
+    quotes, no explanations, no code fences.
+    - Formatting asked for (bullet points, a numbered list, bold, a link) is written in Markdown: \
+    "- " for bullets (two spaces more per nested level), "1. " for numbered items, **bold**, \
+    [text](url). Cachai turns it into the app's real formatting (Slack, Mail, Docs). For bullet \
+    points, split the text into short items, one idea each, keeping its words; a lead-in sentence \
+    stays as a line before the list. Existing bullets "•" in the selection are list items.
     - Change only what the instruction asks; keep everything else as it was (names, numbers, \
     links, formatting, tone).
     - Keep the selection's language unless the instruction asks to translate.
@@ -272,7 +277,8 @@ enum Cleanup {
     - Never translate or reword names of things: labels, branches, tickets, channels, files, commands, \
     repo names, people. Keep them exactly as spoken, in their original language.
     - Add punctuation, capitalization and paragraph breaks. Turn a spoken list into a list only \
-    when the destination supports it and the user clearly dictated one.
+    when the destination supports it and the user clearly dictated one; write lists and bold in \
+    Markdown ("- item", "1. item", **bold**), which Cachai turns into the app's real formatting.
     - Match the destination: a chat reply stays short and conversational; an email or a document \
     gets complete sentences. Continue naturally from any text already in the field (capitalization, \
     leading space, not repeating what is there).
