@@ -10,7 +10,7 @@ cp .build/release/Cachai "$APP/Contents/MacOS/Cachai"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 # Build number = commits so far, so every installed build is distinguishable in About.
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(git rev-list --count HEAD)" "$APP/Contents/Info.plist"
-mkdir -p "$APP/Contents/Resources" && cp Resources/Cachai.icns Resources/clavel.svg Resources/fonts/ZenDots-Regular.ttf Resources/fonts/ZenDots-OFL.txt "$APP/Contents/Resources/"
+mkdir -p "$APP/Contents/Resources" && cp Resources/Cachai.icns Resources/clavel.svg Resources/clavel-chrome.png Resources/fonts/ZenDots-Regular.ttf Resources/fonts/ZenDots-OFL.txt "$APP/Contents/Resources/"
 # Ad-hoc signature with a fixed designated requirement, so macOS keeps the
 # microphone / accessibility / screen permissions across rebuilds.
 codesign --force --sign - --identifier local.cachai.app \

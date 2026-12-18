@@ -31,11 +31,10 @@ struct AboutView: View {
                 .padding(.top, 22)
             if let logo = AboutWindow.clavelLogo {
                 Image(nsImage: logo)
-                    .renderingMode(.template)
                     .resizable()
+                    .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: 72)
-                    .foregroundStyle(.secondary)
+                    .frame(width: 120)
                     .accessibilityLabel("Clavel")
                     .padding(.top, 18)
             }
@@ -62,11 +61,10 @@ enum AboutWindow {
         return .system(size: 20, weight: .bold)
     }()
 
-    /// The Clavel wordmark (without INDUSTRIAL), shipped as an SVG in the app bundle.
+    /// The Clavel wordmark (without INDUSTRIAL) in chrome, shipped as a PNG in the app bundle.
     static let clavelLogo: NSImage? = {
-        guard let url = Bundle.main.url(forResource: "clavel", withExtension: "svg"),
+        guard let url = Bundle.main.url(forResource: "clavel-chrome", withExtension: "png"),
               let image = NSImage(contentsOf: url), image.size.width > 0 else { return nil }
-        image.isTemplate = true
         return image
     }()
 
